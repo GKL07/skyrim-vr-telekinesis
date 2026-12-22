@@ -2,7 +2,13 @@
   "name": "dual-telekinesis-vr",
   "version-string": "1.0.0",
   "dependencies": [
-    "spdlog",
+    {
+      "name": "spdlog",
+      "default-features": false,
+      "features": [
+        "wchar"
+      ]
+    },
     "directxtk",
     "rapidcsv"
   ]

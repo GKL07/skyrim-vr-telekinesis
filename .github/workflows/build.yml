@@ -26,6 +26,7 @@ jobs:
         shell: pwsh
         env:
           VCPKG_ROOT: ${{ env.VCPKG_INSTALLATION_ROOT }}
+          COMMONLIB_PREBUILT: "1"
         run: |
           if (-not $env:VCPKG_ROOT) {
             $env:VCPKG_ROOT = "C:\vcpkg"
@@ -36,7 +37,7 @@ jobs:
       - name: Build SKSEVR Plugin DLL
         shell: pwsh
         run: |
-          cmake --build --preset vr-release --config Release
+          cmake --build --preset vr-release --config Release --parallel
 
       - name: Generate and Verify DualTelekinesisVR.esp
         shell: pwsh

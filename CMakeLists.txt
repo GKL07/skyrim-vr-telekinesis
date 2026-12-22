@@ -16,9 +16,9 @@ configure_file(
 set(COMMONLIBSSE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/extern/CommonLibSSE")
 if(NOT EXISTS "${COMMONLIBSSE_DIR}/CMakeLists.txt")
 	find_package(Git REQUIRED)
-	message(STATUS "Cloning alandtse/CommonLibSSE-NG (ng branch)...")
+	message(STATUS "Cloning alandtse/CommonLibSSE-NG (tag v22.2.0)...")
 	execute_process(
-		COMMAND "${GIT_EXECUTABLE}" clone --branch ng --depth 1 --recurse-submodules --shallow-submodules
+		COMMAND "${GIT_EXECUTABLE}" clone --branch v22.2.0 --depth 1 --recurse-submodules --shallow-submodules
 			https://github.com/alandtse/CommonLibSSE-NG "${COMMONLIBSSE_DIR}"
 		RESULT_VARIABLE _clsse_clone_result
 	)

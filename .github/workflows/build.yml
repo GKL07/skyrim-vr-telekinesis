@@ -1,0 +1,101 @@
+name: Build Dual Telekinesis VR (MO2 ZIP)
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-2022
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10 SDK (for Mutagen ESP generator)
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Configure CMake (Skyrim VR Release)
+        shell: pwsh
+        env:
+          VCPKG_ROOT: ${{ env.VCPKG_INSTALLATION_ROOT }}
+        run: |
+          if (-not $env:VCPKG_ROOT) {
+            $env:VCPKG_ROOT = "C:\vcpkg"
+          }
+          Write-Host "Using VCPKG_ROOT=$env:VCPKG_ROOT"
+          cmake --preset vr-release
+
+      - name: Build SKSEVR Plugin DLL
+        shell: pwsh
+        run: |
+          cmake --build --preset vr-release --config Release
+
+      - name: Generate and Verify DualTelekinesisVR.esp
+        shell: pwsh
+        run: |
+          dotnet run --project tools/GenerateEsp/GenerateEsp.csproj -c Release -- out/staging/DualTelekinesisVR.esp
+
+      - name: Package MO2-ready ZIP
+        shell: pwsh
+        run: |
+          $staging = "out/staging"
+          New-Item -ItemType Directory -Force -Path "$staging/SKSE/Plugins" | Out-Null
+
+          $dll = Get-ChildItem -Path "build/vr-release" -Recurse -Filter "DualTelekinesisVR.dll" | Select-Object -First 1
+          if (-not $dll) {
+            throw "Compiled DualTelekinesisVR.dll not found!"
+          }
+
+          Copy-Item -Path $dll.FullName -Destination "$staging/SKSE/Plugins/DualTelekinesisVR.dll" -Force
+          Copy-Item -Path "dist/DualTelekinesisVR.ini" -Destination "$staging/SKSE/Plugins/DualTelekinesisVR.ini" -Force
+
+          Write-Host "Staging directory contents:"
+          Get-ChildItem -Path $staging -Recurse | ForEach-Object { Write-Host "  $($_.FullName)" }
+
+          New-Item -ItemType Directory -Force -Path "out/release" | Out-Null
+          $zipPath = "out/release/DualTelekinesisVR-MO2.zip"
+          if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
+          Compress-Archive -Path "$staging/*" -DestinationPath $zipPath -CompressionLevel Optimal
+
+          Write-Host "Created MO2 package: $zipPath ($((Get-Item $zipPath).Length) bytes)"
+
+      - name: Upload MO2 ZIP Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DualTelekinesisVR-MO2
+          path: out/release/DualTelekinesisVR-MO2.zip
+          if-no-files-found: error
+
+      - name: Publish GitHub Release (direct 1-click MO2 ZIP download)
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { "latest" }
+          $title = if ($env:GITHUB_REF_TYPE -eq "tag") { "Dual Telekinesis VR $tag" } else { "Dual Telekinesis VR (Latest Build)" }
+          $notes = @"
+          ### Idiot-Proof Mod Organizer 2 Installation
+          1. Download **`DualTelekinesisVR-MO2.zip`** below.
+          2. In **Mod Organizer 2**, click **Install a new mod from an archive** (or drag-and-drop the `.zip` into MO2's Downloads tab) and install it.
+          3. Enable **Dual Telekinesis VR** in the left pane and verify **`DualTelekinesisVR.esp`** is checked in the Plugins pane.
+          4. Launch Skyrim VR through SKSEVR. The **`Telekinesis (VR)`** spell is automatically added to your Alteration spells!
+
+          **Requirements:** SKSEVR, VR Address Library for SKSEVR (already included in FUS). Zero external tools or hooks installed on your PC.
+          "@
+
+          $existing = gh release view $tag 2>&1
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag "out/release/DualTelekinesisVR-MO2.zip" --clobber
+            gh release edit $tag --title $title --notes $notes
+          } else {
+            gh release create $tag "out/release/DualTelekinesisVR-MO2.zip" --title $title --notes $notes
+          }

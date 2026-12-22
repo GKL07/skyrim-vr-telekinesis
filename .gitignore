@@ -1,0 +1,9 @@
+build/
+extern/
+out/
+dist/build/
+tools/GenerateEsp/bin/
+tools/GenerateEsp/obj/
+*.zip
+*.user
+.vs/

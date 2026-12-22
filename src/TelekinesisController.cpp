@@ -1,0 +1,749 @@
+#include "TelekinesisController.h"
+
+#include "Config.h"
+#include "SpellManager.h"
+
+namespace DTVR
+{
+	namespace
+	{
+		constexpr float kRadToDeg = 57.2957795f;
+		constexpr float kMaxVelocityHistorySeconds = 0.11f;
+
+		bool IsHandCastingOurSpell(RE::PlayerCharacter* a_player, bool a_isLeft, RE::MagicCaster** a_outCaster = nullptr)
+		{
+			if (a_outCaster) {
+				*a_outCaster = nullptr;
+			}
+			if (!a_player) {
+				return false;
+			}
+
+			const auto source = a_isLeft ? RE::MagicSystem::CastingSource::kLeftHand : RE::MagicSystem::CastingSource::kRightHand;
+			auto*      caster = a_player->GetMagicCaster(source);
+			if (a_outCaster) {
+				*a_outCaster = caster;
+			}
+			if (!caster || !SpellManager::Get().IsOurSpell(caster->currentSpell)) {
+				return false;
+			}
+
+			const auto st = caster->state.get();
+			return st == RE::MagicCaster::State::kCasting || st == RE::MagicCaster::State::kCharging;
+		}
+	}
+
+	void TelekinesisController::HandSlot::Clear()
+	{
+		active = false;
+		targetHandle.reset();
+		targetFormID = 0;
+		isActor = false;
+		boneName = RE::BSFixedString{};
+		lastKnownBody = nullptr;
+		localHitOffsetHavok = RE::NiPoint3{};
+		holdDistance = 200.0f;
+		laggedTargetPos = RE::NiPoint3{};
+		laggedTargetVel = RE::NiPoint3{};
+		atDistanceLimit = false;
+		ragdollGraceTimer = 0.0f;
+		reKnockCooldown = 0.0f;
+		lastObservedVel = RE::NiPoint3{};
+		hasObservedVel = false;
+		velocityHistory.clear();
+	}
+
+	TelekinesisController& TelekinesisController::Get()
+	{
+		static TelekinesisController instance{};
+		return instance;
+	}
+
+	void TelekinesisController::ResetAll()
+	{
+		if (auto* player = RE::PlayerCharacter::GetSingleton()) {
+			RE::bhkWorld* world = nullptr;
+			if (auto* cell = player->GetParentCell()) {
+				world = cell->GetbhkWorld();
+			}
+			for (auto& slot : _hands) {
+				if (slot.active) {
+					ReleaseHand(slot, player, world, false);
+				}
+				slot.wasCasting = false;
+			}
+		} else {
+			for (auto& slot : _hands) {
+				slot.Clear();
+				slot.wasCasting = false;
+			}
+		}
+
+		_thrownTargets.clear();
+		_actorGravityHoldCount.clear();
+		_impactCooldowns.clear();
+		_checkedAutoSpell = false;
+	}
+
+	void TelekinesisController::Update(RE::PlayerCharacter* a_player, float a_delta)
+	{
+		if (!a_player || !SpellManager::Get().GetSpell()) {
+			return;
+		}
+
+		// Pause cleanly while menus are open or game is paused
+		if (auto* ui = RE::UI::GetSingleton(); ui && ui->GameIsPaused()) {
+			return;
+		}
+
+		if (!_checkedAutoSpell) {
+			_checkedAutoSpell = true;
+			SpellManager::Get().EnsurePlayerHasSpell();
+		}
+
+		const float dt = std::clamp(a_delta, 0.001f, 0.05f);
+		_elapsedTime += dt;
+
+		// Prune expired impact cooldown entries periodically
+		if (_impactCooldowns.size() > 64) {
+			for (auto it = _impactCooldowns.begin(); it != _impactCooldowns.end();) {
+				if (_elapsedTime - it->second > 5.0f) {
+					it = _impactCooldowns.erase(it);
+				} else {
+					++it;
+				}
+			}
+		}
+
+		auto* cell = a_player->GetParentCell();
+		auto* world = cell ? cell->GetbhkWorld() : nullptr;
+		if (!world) {
+			for (auto& slot : _hands) {
+				if (slot.active) {
+					slot.Clear();
+				}
+			}
+			_thrownTargets.clear();
+			return;
+		}
+
+		std::vector<PendingImpact> pendingImpacts;
+		pendingImpacts.reserve(8);
+
+		UpdateHand(_hands[0], a_player, world, dt, pendingImpacts);
+		UpdateHand(_hands[1], a_player, world, dt, pendingImpacts);
+		UpdateThrownTargets(a_player, world, dt, pendingImpacts);
+
+		// Process all impact damage OUTSIDE any Havok locks
+		if (!pendingImpacts.empty()) {
+			ProcessPendingImpacts(a_player, pendingImpacts);
+		}
+	}
+
+	void TelekinesisController::UpdateHand(
+		HandSlot&                   a_slot,
+		RE::PlayerCharacter*        a_player,
+		RE::bhkWorld*               a_world,
+		float                       a_dt,
+		std::vector<PendingImpact>& a_outImpacts)
+	{
+		RE::MagicCaster* caster = nullptr;
+		const bool       isCasting = IsHandCastingOurSpell(a_player, a_slot.isLeft, &caster);
+
+		// Drain any fractional Magicka cost remainder (respecting God Mode / tgm)
+		if (isCasting && !RE::PlayerCharacter::IsGodMode()) {
+			const float extraCost = SpellManager::Get().GetExtraFractionalCostPerSecond();
+			if (extraCost > 0.0001f) {
+				auto* avOwner = a_player->AsActorValueOwner();
+				if (avOwner) {
+					const float currentMagicka = avOwner->GetActorValue(RE::ActorValue::kMagicka);
+					const float drain = extraCost * a_dt;
+					if (currentMagicka <= drain) {
+						avOwner->ModActorValue(RE::ACTOR_VALUE_MODIFIER::kDamage, RE::ActorValue::kMagicka, -currentMagicka);
+						if (caster) {
+							caster->InterruptCast(false);
+						}
+						if (a_slot.active) {
+							ReleaseHand(a_slot, a_player, a_world, true);
+						}
+						a_slot.wasCasting = false;
+						return;
+					}
+					avOwner->ModActorValue(RE::ACTOR_VALUE_MODIFIER::kDamage, RE::ActorValue::kMagicka, -drain);
+				}
+			}
+		}
+
+		if (!isCasting) {
+			if (a_slot.active) {
+				ReleaseHand(a_slot, a_player, a_world, true);
+			}
+			a_slot.wasCasting = false;
+			return;
+		}
+
+		const HandPose pose = PhysicsUtils::GetHandAimPose(a_player, a_slot.isLeft);
+		if (!pose.valid) {
+			if (a_slot.active) {
+				ReleaseHand(a_slot, a_player, a_world, false);
+			}
+			a_slot.wasCasting = isCasting;
+			return;
+		}
+
+		// If not holding a target yet, continuously probe along the aim ray while Trigger is held
+		if (!a_slot.active) {
+			TryBeginGrab(a_slot, a_player, a_world, pose);
+			a_slot.wasCasting = isCasting;
+			return;
+		}
+
+		// Validate held reference
+		auto refPtr = a_slot.targetHandle.get();
+		if (!refPtr || refPtr->IsDeleted() || refPtr->IsDisabled() || !refPtr->Get3D()) {
+			ReleaseHand(a_slot, a_player, a_world, false);
+			a_slot.wasCasting = isCasting;
+			return;
+		}
+
+		auto*      ref = refPtr.get();
+		auto*      actor = a_slot.isActor ? ref->As<RE::Actor>() : nullptr;
+		const auto& cfg = Settings::Get();
+
+		// Keep living actors in ragdoll while held (must run OUTSIDE worldLock)
+		if (actor && !actor->IsDead() && cfg.ragdollLivingActors) {
+			if (a_slot.ragdollGraceTimer > 0.0f) {
+				a_slot.ragdollGraceTimer -= a_dt;
+			}
+			if (a_slot.reKnockCooldown > 0.0f) {
+				a_slot.reKnockCooldown -= a_dt;
+			}
+
+			const auto knockState = actor->AsActorState()->GetKnockState();
+			const bool tryingToStand =
+				!actor->IsInRagdollState() ||
+				knockState == RE::KNOCK_STATE_ENUM::kBeginGetUp ||
+				knockState == RE::KNOCK_STATE_ENUM::kGetUp;
+
+			if (a_slot.ragdollGraceTimer <= 0.0f && a_slot.reKnockCooldown <= 0.0f && tryingToStand) {
+				PhysicsUtils::TriggerInstantRagdoll(actor, a_player, cfg.ragdollLargeCreatures, cfg.makeTargetHostile);
+				a_slot.reKnockCooldown = 0.25f;
+			}
+		}
+
+		// Update pull/push hold distance from wrist twist (pronation/supination)
+		UpdateWristDistance(a_slot, pose, a_dt);
+
+		// Compute 0.2-second weight-lagged target position
+		const RE::NiPoint3 rawTargetPos = pose.origin + pose.forward * a_slot.holdDistance;
+		const float        tau = std::max(0.01f, cfg.weightDelaySeconds);
+		const float        alpha = 1.0f - std::exp(-a_dt / tau);
+		const RE::NiPoint3 prevLagged = a_slot.laggedTargetPos;
+		a_slot.laggedTargetPos = prevLagged + (rawTargetPos - prevLagged) * alpha;
+		a_slot.laggedTargetVel = (a_slot.laggedTargetPos - prevLagged) * (1.0f / a_dt);
+
+		// Resolve rigid body and drive physics under Havok write lock
+		RE::hkpRigidBody* body = PhysicsUtils::ResolveTargetBody(ref, a_slot.boneName, a_slot.lastKnownBody);
+		if (!body) {
+			a_slot.wasCasting = isCasting;
+			return;
+		}
+		a_slot.lastKnownBody = body;
+
+		std::vector<RE::hkpRigidBody*> actorBodies;
+		if (actor) {
+			actorBodies.reserve(32);
+			PhysicsUtils::CollectRigidBodies(actor->Get3D(), actorBodies);
+		}
+
+		{
+			RE::BSWriteLockGuard lock(a_world->worldLock);
+
+			// Cancel most gravity across all bones of a held actor's ragdoll so any bone can lift even a Giant smoothly
+			if (actor && !actorBodies.empty()) {
+				const float heldGrav = std::clamp(1.0f - cfg.ragdollGravityCancel, 0.0f, 1.0f);
+				for (auto* b : actorBodies) {
+					if (PhysicsUtils::IsDynamicBody(b)) {
+						b->motion.gravityFactor = heldGrav;
+					}
+				}
+			}
+
+			if (!PhysicsUtils::IsDynamicBody(body)) {
+				// Still waiting 1-2 frames for actor ragdoll transition to become dynamic
+				a_slot.wasCasting = isCasting;
+				return;
+			}
+
+			const RE::NiPoint3 curGrabWorld = PhysicsUtils::LocalHavokToWorldSkyrim(body, a_slot.localHitOffsetHavok);
+			const RE::NiPoint3 curVel = PhysicsUtils::FromHavok(body->motion.linearVelocity);
+
+			// Detect sudden slam / collision deceleration while swinging target into walls/floors/NPCs
+			if (cfg.enableImpactDamage && a_slot.hasObservedVel) {
+				const float prevSpeed = PhysicsUtils::Length(a_slot.lastObservedVel);
+				if (prevSpeed > cfg.minImpactSpeed) {
+					const RE::NiPoint3 prevDir = a_slot.lastObservedVel * (1.0f / prevSpeed);
+					const float        velAlongPrev = PhysicsUtils::Dot(curVel, prevDir);
+					const float        decel = prevSpeed - velAlongPrev;
+					if (decel >= cfg.minImpactSpeed) {
+						PendingImpact imp{};
+						imp.sourceHandle = a_slot.targetHandle;
+						imp.sourceFormID = a_slot.targetFormID;
+						imp.impactPos = curGrabWorld;
+						imp.impactDir = prevDir;
+						imp.impactSpeed = decel;
+						imp.mass = std::max(1.0f, body->motion.GetMass());
+						imp.sourceIsActor = a_slot.isActor;
+						imp.hapticHand = a_slot.isLeft ? 0 : 1;
+						a_outImpacts.push_back(imp);
+					}
+				}
+			}
+
+			// Spring-damper velocity control toward lagged target position
+			const RE::NiPoint3 error = a_slot.laggedTargetPos - curGrabWorld;
+			const RE::NiPoint3 desiredVel = PhysicsUtils::ClampLength(
+				error * cfg.springStiffness + a_slot.laggedTargetVel * 0.65f,
+				cfg.maxPullSpeed);
+
+			const RE::NiPoint3 cmdVel = PhysicsUtils::ClampLength(
+				curVel + (desiredVel - curVel) * cfg.springDamping,
+				cfg.maxLinearVelocityClamp);
+
+			body->SetLinearVelocity(PhysicsUtils::ToHavok(cmdVel));
+
+			// Gentle angular damping to prevent wild spinning
+			if (cfg.angularDamping > 0.001f) {
+				const float        angKeep = std::clamp(1.0f - cfg.angularDamping * std::min(1.0f, a_dt * 12.0f), 0.05f, 1.0f);
+				const RE::NiPoint3 angVel = PhysicsUtils::HkToNiRaw(body->motion.angularVelocity) * angKeep;
+				body->SetAngularVelocity(PhysicsUtils::NiToHkRaw(angVel));
+			}
+
+			a_slot.lastObservedVel = cmdVel;
+			a_slot.hasObservedVel = true;
+
+			// Record rolling velocity history for throwing on release
+			a_slot.velocityHistory.push_back(VelocitySample{ _elapsedTime, curGrabWorld, cmdVel });
+			while (!a_slot.velocityHistory.empty() &&
+				   (_elapsedTime - a_slot.velocityHistory.front().time) > kMaxVelocityHistorySeconds) {
+				a_slot.velocityHistory.pop_front();
+			}
+		}
+
+		a_slot.wasCasting = isCasting;
+	}
+
+	void TelekinesisController::TryBeginGrab(
+		HandSlot&            a_slot,
+		RE::PlayerCharacter* a_player,
+		RE::bhkWorld*        a_world,
+		const HandPose&      a_pose)
+	{
+		const auto& cfg = Settings::Get();
+		const auto  cand = PhysicsUtils::CastGrabRay(a_world, a_player, a_pose, cfg.maxGrabDistance, cfg.aimConeRadius);
+		if (!cand.valid || !cand.ref || !cand.body) {
+			return;
+		}
+
+		a_slot.Clear();
+		a_slot.active = true;
+		a_slot.targetHandle = cand.ref->CreateRefHandle();
+		a_slot.targetFormID = cand.ref->GetFormID();
+		a_slot.isActor = cand.isActor;
+		a_slot.boneName = cand.boneName;
+		a_slot.lastKnownBody = cand.body;
+		a_slot.localHitOffsetHavok = cand.localHitOffsetHavok;
+
+		// Lock target at the exact distance where it was grabbed relative to the hand
+		a_slot.holdDistance = std::clamp(cand.distance, cfg.minHoldDistance, cfg.maxHoldDistance);
+		a_slot.laggedTargetPos = cand.hitPosWorld;
+		a_slot.laggedTargetVel = RE::NiPoint3{};
+
+		// Capture initial wrist orientation for neutral-relative wrist twist pull/push
+		a_slot.refForward = a_pose.forward;
+		a_slot.refUp = a_pose.up;
+		a_slot.ragdollGraceTimer = 0.25f;
+
+		if (cand.isActor && cand.actor) {
+			IncrementActorGravityHold(cand.actor->GetFormID());
+			if (!cand.actor->IsDead() && cfg.ragdollLivingActors) {
+				PhysicsUtils::TriggerInstantRagdoll(cand.actor, a_player, cfg.ragdollLargeCreatures, cfg.makeTargetHostile);
+			}
+		}
+
+		PhysicsUtils::TriggerHaptic(a_slot.isLeft, 0.20f);
+
+		if (cfg.debugLogging) {
+			SKSE::log::info(
+				"[{} Hand] Grabbed '{}' (FormID {:08X}, actor={}, bone='{}') at dist {:.1f}",
+				a_slot.isLeft ? "Left" : "Right",
+				cand.ref->GetName(),
+				cand.ref->GetFormID(),
+				cand.isActor,
+				cand.boneName.c_str(),
+				a_slot.holdDistance);
+		}
+	}
+
+	void TelekinesisController::UpdateWristDistance(HandSlot& a_slot, const HandPose& a_pose, float a_dt)
+	{
+		const auto& cfg = Settings::Get();
+		if (!cfg.enableWristPushPull) {
+			return;
+		}
+
+		// Parallel-transport neutral up vector from previous aim direction -> current aim direction
+		// so swinging your arm up/down/left/right NEVER produces false wrist twist.
+		a_slot.refUp = PhysicsUtils::ParallelTransport(a_slot.refUp, a_slot.refForward, a_pose.forward);
+		a_slot.refForward = a_pose.forward;
+
+		const float sinRoll = PhysicsUtils::Dot(PhysicsUtils::Cross(a_slot.refUp, a_pose.up), a_pose.forward);
+		const float cosRoll = std::clamp(PhysicsUtils::Dot(a_slot.refUp, a_pose.up), -1.0f, 1.0f);
+		float       rollDeg = std::atan2(sinRoll, cosRoll) * kRadToDeg;
+
+		// Mirror left vs right so supination (twisting palm up) pulls closer on BOTH hands,
+		// and pronation (twisting palm down) pushes farther away on BOTH hands.
+		if (a_slot.isLeft) {
+			rollDeg = -rollDeg;
+		}
+		if (cfg.invertWristDirection) {
+			rollDeg = -rollDeg;
+		}
+
+		const float absRoll = std::abs(rollDeg);
+		if (absRoll <= cfg.wristDeadzoneDegrees) {
+			a_slot.atDistanceLimit = false;
+			return;
+		}
+
+		const float span = std::max(1.0f, cfg.wristMaxTwistDegrees - cfg.wristDeadzoneDegrees);
+		const float t = std::clamp((absRoll - cfg.wristDeadzoneDegrees) / span, 0.0f, 1.0f);
+		// Smooth quadratic curve for fine control near deadzone and fast reeling at full twist
+		const float factor = t * (0.4f + 0.6f * t);
+
+		// Positive rollDeg = twist outward/palm-up -> pull closer (-distance)
+		// Negative rollDeg = twist inward/palm-down -> push farther (+distance)
+		const float dir = (rollDeg > 0.0f) ? -1.0f : 1.0f;
+		const float newDist = std::clamp(
+			a_slot.holdDistance + dir * cfg.wristPullPushSpeed * factor * a_dt,
+			cfg.minHoldDistance,
+			cfg.maxHoldDistance);
+
+		const bool hitLimit = (newDist <= cfg.minHoldDistance + 0.5f && dir < 0.0f) ||
+							  (newDist >= cfg.maxHoldDistance - 0.5f && dir > 0.0f);
+		if (hitLimit && !a_slot.atDistanceLimit) {
+			PhysicsUtils::TriggerHaptic(a_slot.isLeft, 0.08f);
+		}
+		a_slot.atDistanceLimit = hitLimit;
+		a_slot.holdDistance = newDist;
+	}
+
+	void TelekinesisController::ReleaseHand(
+		HandSlot&            a_slot,
+		RE::PlayerCharacter* a_player,
+		RE::bhkWorld*        a_world,
+		bool                 a_applyThrow)
+	{
+		if (!a_slot.active) {
+			return;
+		}
+
+		const auto& cfg = Settings::Get();
+		auto        refPtr = a_slot.targetHandle.get();
+		auto*       ref = refPtr.get();
+		auto*       actor = (ref && a_slot.isActor) ? ref->As<RE::Actor>() : nullptr;
+
+		// Compute throw velocity from rolling history buffer
+		RE::NiPoint3 throwVel{};
+		if (a_applyThrow && !a_slot.velocityHistory.empty()) {
+			const auto& newest = a_slot.velocityHistory.back();
+			const auto& oldest = a_slot.velocityHistory.front();
+			const float span = newest.time - oldest.time;
+
+			RE::NiPoint3 avgVel = newest.vel;
+			if (span > 0.015f) {
+				const RE::NiPoint3 dispVel = (newest.pos - oldest.pos) * (1.0f / span);
+				avgVel = dispVel * 0.65f + newest.vel * 0.35f;
+			}
+			// Blend a touch of the lagged target velocity so snappy wrist flicks launch cleanly
+			avgVel = avgVel * 0.75f + a_slot.laggedTargetVel * 0.25f;
+			throwVel = PhysicsUtils::ClampLength(avgVel * cfg.throwMultiplier, cfg.maxThrowSpeed);
+		}
+
+		// Decrement gravity hold reference count & restore gravity if no hand still holds this actor
+		if (actor && a_world) {
+			DecrementActorGravityHold(actor, a_world);
+		} else if (a_slot.isActor && a_slot.targetFormID != 0) {
+			if (auto it = _actorGravityHoldCount.find(a_slot.targetFormID); it != _actorGravityHoldCount.end()) {
+				if (--it->second <= 0) {
+					_actorGravityHoldCount.erase(it);
+				}
+			}
+		}
+
+		// Apply throw impulse/velocity under write lock
+		if (a_applyThrow && ref && a_world) {
+			RE::hkpRigidBody* primaryBody = PhysicsUtils::ResolveTargetBody(ref, a_slot.boneName, a_slot.lastKnownBody);
+			if (primaryBody) {
+				std::vector<RE::hkpRigidBody*> actorBodies;
+				if (actor && actor->Get3D()) {
+					actorBodies.reserve(32);
+					PhysicsUtils::CollectRigidBodies(actor->Get3D(), actorBodies);
+				}
+
+				const float throwSpeed = PhysicsUtils::Length(throwVel);
+				if (throwSpeed > 40.0f) {
+					RE::BSWriteLockGuard lock(a_world->worldLock);
+					if (PhysicsUtils::IsDynamicBody(primaryBody)) {
+						primaryBody->SetLinearVelocity(PhysicsUtils::ToHavok(throwVel));
+					}
+					if (actor && cfg.secondaryBoneFollowFactor > 0.01f) {
+						const RE::hkVector4 sharedVel = PhysicsUtils::ToHavok(throwVel * cfg.secondaryBoneFollowFactor);
+						for (auto* b : actorBodies) {
+							if (b != primaryBody && PhysicsUtils::IsDynamicBody(b)) {
+								b->SetLinearVelocity(sharedVel);
+							}
+						}
+					}
+				}
+
+				// Track thrown body/actor so landing/wall/enemy slams deal impact damage
+				if (cfg.enableImpactDamage && throwSpeed >= cfg.minImpactSpeed * 0.55f) {
+					ThrownTarget tt{};
+					tt.targetHandle = a_slot.targetHandle;
+					tt.targetFormID = a_slot.targetFormID;
+					tt.isActor = a_slot.isActor;
+					tt.boneName = a_slot.boneName;
+					tt.lastKnownBody = primaryBody;
+					tt.lastVel = throwVel;
+					tt.hasLastVel = true;
+					tt.remainingTime = cfg.thrownTrackDuration;
+					_thrownTargets.push_back(tt);
+
+					if (throwSpeed > cfg.minImpactSpeed) {
+						PhysicsUtils::TriggerHaptic(a_slot.isLeft, 0.25f);
+					}
+				}
+			}
+		}
+
+		if (cfg.debugLogging && ref) {
+			SKSE::log::info(
+				"[{} Hand] Released '{}' (throwSpeed={:.1f})",
+				a_slot.isLeft ? "Left" : "Right",
+				ref->GetName(),
+				PhysicsUtils::Length(throwVel));
+		}
+
+		a_slot.Clear();
+		(void)a_player;
+	}
+
+	void TelekinesisController::UpdateThrownTargets(
+		RE::PlayerCharacter*,
+		RE::bhkWorld*               a_world,
+		float                       a_dt,
+		std::vector<PendingImpact>& a_outImpacts)
+	{
+		if (_thrownTargets.empty() || !a_world) {
+			return;
+		}
+
+		const auto& cfg = Settings::Get();
+		RE::BSReadLockGuard lock(a_world->worldLock);
+
+		for (auto it = _thrownTargets.begin(); it != _thrownTargets.end();) {
+			it->remainingTime -= a_dt;
+			auto refPtr = it->targetHandle.get();
+			if (it->remainingTime <= 0.0f || !refPtr || !refPtr->Get3D()) {
+				it = _thrownTargets.erase(it);
+				continue;
+			}
+
+			// If re-grabbed by either hand, stop tracking as thrown
+			const bool regrabbed =
+				(_hands[0].active && _hands[0].targetFormID == it->targetFormID) ||
+				(_hands[1].active && _hands[1].targetFormID == it->targetFormID);
+			if (regrabbed) {
+				it = _thrownTargets.erase(it);
+				continue;
+			}
+
+			auto* body = PhysicsUtils::ResolveTargetBody(refPtr.get(), it->boneName, it->lastKnownBody);
+			if (!body || !PhysicsUtils::IsDynamicBody(body)) {
+				it = _thrownTargets.erase(it);
+				continue;
+			}
+			it->lastKnownBody = body;
+
+			const RE::NiPoint3 curVel = PhysicsUtils::FromHavok(body->motion.linearVelocity);
+			const RE::NiPoint3 curPos = PhysicsUtils::LocalHavokToWorldSkyrim(body, RE::NiPoint3{});
+
+			if (it->hasLastVel) {
+				// Account for natural gravity (~-9.8 m/s^2 ≈ -686 Skyrim units/s^2) on Z
+				const RE::NiPoint3 expectedVel = it->lastVel + RE::NiPoint3{ 0.0f, 0.0f, -686.0f * a_dt };
+				const float        expSpeed = PhysicsUtils::Length(expectedVel);
+				if (expSpeed > cfg.minImpactSpeed) {
+					const RE::NiPoint3 dir = expectedVel * (1.0f / expSpeed);
+					const float        velAlong = PhysicsUtils::Dot(curVel, dir);
+					const float        decel = expSpeed - velAlong;
+					if (decel >= cfg.minImpactSpeed) {
+						PendingImpact imp{};
+						imp.sourceHandle = it->targetHandle;
+						imp.sourceFormID = it->targetFormID;
+						imp.impactPos = curPos;
+						imp.impactDir = dir;
+						imp.impactSpeed = decel;
+						imp.mass = std::max(1.0f, body->motion.GetMass());
+						imp.sourceIsActor = it->isActor;
+						imp.hapticHand = -1;
+						a_outImpacts.push_back(imp);
+					}
+				}
+			}
+
+			it->lastVel = curVel;
+			it->hasLastVel = true;
+
+			if (PhysicsUtils::Length(curVel) < 60.0f && it->remainingTime < cfg.thrownTrackDuration - 0.35f) {
+				it = _thrownTargets.erase(it);
+			} else {
+				++it;
+			}
+		}
+	}
+
+	void TelekinesisController::ProcessPendingImpacts(
+		RE::PlayerCharacter*              a_player,
+		const std::vector<PendingImpact>& a_impacts)
+	{
+		const auto& cfg = Settings::Get();
+		if (!cfg.enableImpactDamage || !a_player) {
+			return;
+		}
+
+		for (const auto& imp : a_impacts) {
+			const float excessSpeed = std::max(0.0f, imp.impactSpeed - cfg.minImpactSpeed);
+			const float massFactor = std::clamp(0.75f + std::sqrt(imp.mass) * 0.12f, 0.75f, 2.5f);
+			const float damage = std::clamp(excessSpeed * cfg.damagePerSpeed * massFactor, 1.0f, cfg.maxImpactDamage);
+
+			// 1. Apply impact damage to the slammed/thrown Actor itself
+			if (imp.sourceIsActor && CanApplyImpactTo(imp.sourceFormID)) {
+				if (auto srcRef = imp.sourceHandle.get()) {
+					if (auto* victim = srcRef->As<RE::Actor>(); victim && !victim->IsDead() && victim != a_player) {
+						victim->DoDamage(damage, a_player, false);
+						RecordImpactTime(imp.sourceFormID);
+
+						if (imp.hapticHand == 0 || imp.hapticHand == 1) {
+							PhysicsUtils::TriggerHaptic(imp.hapticHand == 0, std::clamp(damage / 120.0f, 0.15f, 0.70f));
+						}
+
+						if (cfg.debugLogging) {
+							SKSE::log::info(
+								"Impact damage {:.1f} to '{}' (decel={:.1f}, mass={:.1f})",
+								damage, victim->GetName(), imp.impactSpeed, imp.mass);
+						}
+					}
+				}
+			}
+
+			// 2. Collateral damage: if a thrown/held item or NPC slammed into another nearby NPC
+			if (cfg.collateralRadius > 5.0f) {
+				if (auto* tes = RE::TES::GetSingleton()) {
+					if (auto srcRef = imp.sourceHandle.get()) {
+						tes->ForEachReferenceInRange(srcRef.get(), cfg.collateralRadius, [&](RE::TESObjectREFR* a_otherRef) {
+							if (!a_otherRef || a_otherRef == a_player || a_otherRef->GetFormID() == imp.sourceFormID) {
+								return RE::BSContainer::ForEachResult::kContinue;
+							}
+							auto* otherActor = a_otherRef->As<RE::Actor>();
+							if (!otherActor || otherActor->IsDead() || otherActor->IsGhost()) {
+								return RE::BSContainer::ForEachResult::kContinue;
+							}
+							if (!CanApplyImpactTo(otherActor->GetFormID())) {
+								return RE::BSContainer::ForEachResult::kContinue;
+							}
+
+							const float dist = PhysicsUtils::Length(otherActor->GetPosition() - imp.impactPos);
+							if (dist > cfg.collateralRadius * 1.4f) {
+								return RE::BSContainer::ForEachResult::kContinue;
+							}
+
+							otherActor->DoDamage(damage, a_player, false);
+							RecordImpactTime(otherActor->GetFormID());
+
+							if (cfg.ragdollLivingActors && imp.impactSpeed >= cfg.minImpactSpeed * 1.25f) {
+								PhysicsUtils::TriggerInstantRagdoll(otherActor, a_player, cfg.ragdollLargeCreatures, cfg.makeTargetHostile);
+							} else if (cfg.makeTargetHostile && !otherActor->IsPlayerTeammate() && !otherActor->IsInCombat()) {
+								otherActor->StartCombat(a_player);
+							}
+
+							if (imp.hapticHand == 0 || imp.hapticHand == 1) {
+								PhysicsUtils::TriggerHaptic(imp.hapticHand == 0, 0.40f);
+							}
+
+							if (cfg.debugLogging) {
+								SKSE::log::info(
+									"Collateral impact damage {:.1f} to '{}' (decel={:.1f})",
+									damage, otherActor->GetName(), imp.impactSpeed);
+							}
+
+							return RE::BSContainer::ForEachResult::kContinue;
+						});
+					}
+				}
+			}
+		}
+	}
+
+	void TelekinesisController::IncrementActorGravityHold(RE::FormID a_actorFormID)
+	{
+		_actorGravityHoldCount[a_actorFormID] += 1;
+	}
+
+	void TelekinesisController::DecrementActorGravityHold(RE::Actor* a_actor, RE::bhkWorld* a_world)
+	{
+		if (!a_actor) {
+			return;
+		}
+		const auto id = a_actor->GetFormID();
+		auto       it = _actorGravityHoldCount.find(id);
+		if (it == _actorGravityHoldCount.end()) {
+			RestoreActorGravity(a_actor, a_world);
+			return;
+		}
+		if (--it->second <= 0) {
+			_actorGravityHoldCount.erase(it);
+			RestoreActorGravity(a_actor, a_world);
+		}
+	}
+
+	void TelekinesisController::RestoreActorGravity(RE::Actor* a_actor, RE::bhkWorld* a_world)
+	{
+		if (!a_actor || !a_world || !a_actor->Get3D()) {
+			return;
+		}
+		std::vector<RE::hkpRigidBody*> bodies;
+		bodies.reserve(32);
+		PhysicsUtils::CollectRigidBodies(a_actor->Get3D(), bodies);
+
+		RE::BSWriteLockGuard lock(a_world->worldLock);
+		for (auto* b : bodies) {
+			if (PhysicsUtils::IsDynamicBody(b)) {
+				b->motion.gravityFactor = 1.0f;
+			}
+		}
+	}
+
+	bool TelekinesisController::CanApplyImpactTo(RE::FormID a_formID) const
+	{
+		if (auto it = _impactCooldowns.find(a_formID); it != _impactCooldowns.end()) {
+			return (_elapsedTime - it->second) >= Settings::Get().impactCooldownSeconds;
+		}
+		return true;
+	}
+
+	void TelekinesisController::RecordImpactTime(RE::FormID a_formID)
+	{
+		_impactCooldowns[a_formID] = _elapsedTime;
+	}
+}

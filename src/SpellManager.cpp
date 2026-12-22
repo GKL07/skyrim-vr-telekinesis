@@ -1,0 +1,102 @@
+#include "SpellManager.h"
+
+#include "Config.h"
+
+namespace DTVR
+{
+	SpellManager& SpellManager::Get()
+	{
+		static SpellManager instance{};
+		return instance;
+	}
+
+	bool SpellManager::Initialize()
+	{
+		auto* dataHandler = RE::TESDataHandler::GetSingleton();
+		if (!dataHandler) {
+			SKSE::log::error("TESDataHandler singleton is null.");
+			return false;
+		}
+
+		_effect = dataHandler->LookupForm<RE::EffectSetting>(kEffectLocalID, kPluginName);
+		_spell = dataHandler->LookupForm<RE::SpellItem>(kSpellLocalID, kPluginName);
+
+		if (!_spell || !_effect) {
+			SKSE::log::error(
+				"Failed to find DualTelekinesisVR forms in '{}'. Make sure DualTelekinesisVR.esp is enabled in MO2!",
+				kPluginName);
+			return false;
+		}
+
+		// Ensure EitherHand equip slot so it can be equipped in left, right, or both hands like Flames
+		if (auto* dobj = RE::BGSDefaultObjectManager::GetSingleton()) {
+			if (auto* eitherHand = dobj->GetObject<RE::BGSEquipSlot>(RE::DEFAULT_OBJECT::kEitherHandEquip)) {
+				_spell->SetEquipSlot(eitherHand);
+			}
+		}
+
+		// Copy authentic Alteration Telekinesis hand art, light, sounds, and menu model from Skyrim.esm
+		if (auto* vanillaTk = RE::TESForm::LookupByID<RE::SpellItem>(kVanillaTelekinesisSpellID)) {
+			if (vanillaTk->menuDispObject && !_spell->menuDispObject) {
+				_spell->menuDispObject = vanillaTk->menuDispObject;
+			}
+			if (!vanillaTk->effects.empty() && vanillaTk->effects[0] && vanillaTk->effects[0]->baseEffect) {
+				auto* srcEffect = vanillaTk->effects[0]->baseEffect;
+				if (srcEffect->data.castingArt && !_effect->data.castingArt) {
+					_effect->data.castingArt = srcEffect->data.castingArt;
+				}
+				if (srcEffect->data.light && !_effect->data.light) {
+					_effect->data.light = srcEffect->data.light;
+				}
+				if (_effect->effectSounds.empty() && !srcEffect->effectSounds.empty()) {
+					for (const auto& snd : srcEffect->effectSounds) {
+						_effect->effectSounds.push_back(snd);
+					}
+				}
+			}
+		}
+
+		// Apply configured Magicka cost per second (default 1.0/sec, free in God Mode)
+		const float desiredCost = std::max(0.0f, Settings::Get().magickaCostPerSecond);
+		const float floorCost = std::floor(desiredCost);
+		_extraFractionalCost = std::max(0.0f, desiredCost - floorCost);
+
+		_spell->data.flags.set(RE::SpellItem::SpellFlag::kCostOverride);
+		_spell->data.flags.set(RE::SpellItem::SpellFlag::kNoDualCastMods);
+		_spell->data.costOverride = static_cast<std::int32_t>(floorCost);
+		_spell->data.chargeTime = 0.0f;
+		_spell->data.castingType = RE::MagicSystem::CastingType::kConcentration;
+		_spell->data.delivery = RE::MagicSystem::Delivery::kSelf;
+		_spell->data.castingPerk = nullptr;
+
+		_effect->data.baseCost = desiredCost;
+		_effect->data.dualCastScale = 1.0f;
+		_effect->data.dualCastData = nullptr;
+
+		SKSE::log::info(
+			"Initialized '{}' (FormID {:08X}), Magicka/s = {:.2f} (engine costOverride={}, extra={:.2f}).",
+			_spell->GetFullName(),
+			_spell->GetFormID(),
+			desiredCost,
+			_spell->data.costOverride,
+			_extraFractionalCost);
+		return true;
+	}
+
+	void SpellManager::EnsurePlayerHasSpell()
+	{
+		if (!Settings::Get().autoAddSpell || !_spell) {
+			return;
+		}
+
+		auto* player = RE::PlayerCharacter::GetSingleton();
+		if (!player) {
+			return;
+		}
+
+		if (!player->HasSpell(_spell)) {
+			player->AddSpell(_spell);
+			SKSE::log::info("Automatically added '{}' to player.", _spell->GetFullName());
+		}
+	}
+}

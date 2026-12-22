@@ -461,8 +461,8 @@ namespace DTVR
 
 		const float span = std::max(1.0f, cfg.wristMaxTwistDegrees - cfg.wristDeadzoneDegrees);
 		const float t = std::clamp((absTilt - cfg.wristDeadzoneDegrees) / span, 0.0f, 1.0f);
-		// Smooth ramp: fine control near deadzone, brisk reeling when palm is fully up or down
-		const float factor = t * (0.35f + 0.65f * t);
+		// Gradual progressive curve: barely tilted = slow precision nudge, fully palm-up/down = full speed
+		const float factor = std::pow(t, cfg.wristResponseCurve);
 
 		// Positive tiltDeg = palm UP -> pull closer (-distance)
 		// Negative tiltDeg = palm DOWN -> push farther (+distance)

@@ -141,6 +141,8 @@ namespace DTVR
 				wristMaxTwistDegrees = std::clamp(ParseFloat(val, wristMaxTwistDegrees), 30.0f, 90.0f);
 			} else if (key == "fwristpullpushspeed") {
 				wristPullPushSpeed = std::clamp(ParseFloat(val, wristPullPushSpeed), 50.0f, 4000.0f);
+			} else if (key == "fwristresponsecurve") {
+				wristResponseCurve = std::clamp(ParseFloat(val, wristResponseCurve), 1.0f, 4.0f);
 			} else if (key == "binvertwristdirection") {
 				invertWristDirection = ParseBool(val, invertWristDirection);
 			}

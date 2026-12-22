@@ -2,7 +2,6 @@ name: Build Dual Telekinesis VR (MO2 ZIP)
 
 on:
   push:
-    branches: [ main ]
     tags: [ 'v*' ]
   workflow_dispatch:
 
@@ -44,9 +43,25 @@ jobs:
         run: |
           dotnet run --project tools/GenerateEsp/GenerateEsp.csproj -c Release -- out/staging/DualTelekinesisVR.esp
 
-      - name: Package MO2-ready ZIP
+      - name: Package Versioned MO2-ready ZIP
         shell: pwsh
         run: |
+          if ($env:GITHUB_REF_TYPE -eq "tag") {
+            $tag = $env:GITHUB_REF_NAME
+            if ($tag -match '^v(.+)-beta$') {
+              $versionSlug = "BETA-v$($Matches[1])"
+              $displayVer  = "BETA v$($Matches[1])"
+            } else {
+              $versionSlug = $tag
+              $displayVer  = $tag
+            }
+          } else {
+            $tag = ""
+            $shortSha = $env:GITHUB_SHA.Substring(0, 7)
+            $versionSlug = "dev-$shortSha"
+            $displayVer  = "Dev ($shortSha)"
+          }
+
           $staging = "out/staging"
           New-Item -ItemType Directory -Force -Path "$staging/SKSE/Plugins" | Out-Null
 
@@ -62,41 +77,50 @@ jobs:
           Get-ChildItem -Path $staging -Recurse | ForEach-Object { Write-Host "  $($_.FullName)" }
 
           New-Item -ItemType Directory -Force -Path "out/release" | Out-Null
-          $zipPath = "out/release/DualTelekinesisVR-MO2.zip"
+          $zipName = "DualTelekinesisVR-$versionSlug-MO2.zip"
+          $zipPath = "out/release/$zipName"
           if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
           Compress-Archive -Path "$staging/*" -DestinationPath $zipPath -CompressionLevel Optimal
 
           Write-Host "Created MO2 package: $zipPath ($((Get-Item $zipPath).Length) bytes)"
+          "DTVR_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "DTVR_DISPLAY_VER=$displayVer" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "DTVR_ARTIFACT_NAME=DualTelekinesisVR-$versionSlug-MO2" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "DTVR_ZIP_NAME=$zipName" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "DTVR_ZIP_PATH=$zipPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Upload MO2 ZIP Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: DualTelekinesisVR-MO2
-          path: out/release/DualTelekinesisVR-MO2.zip
+          name: ${{ env.DTVR_ARTIFACT_NAME }}
+          path: ${{ env.DTVR_ZIP_PATH }}
           if-no-files-found: error
 
-      - name: Publish GitHub Release (direct 1-click MO2 ZIP download)
-        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+      - name: Publish Versioned GitHub Release
+        if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $tag = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { "latest" }
-          $title = if ($env:GITHUB_REF_TYPE -eq "tag") { "Dual Telekinesis VR $tag" } else { "Dual Telekinesis VR (Latest Build)" }
-          $notes = @"
-          ### Idiot-Proof Mod Organizer 2 Installation
-          1. Download **`DualTelekinesisVR-MO2.zip`** below.
-          2. In **Mod Organizer 2**, click **Install a new mod from an archive** (or drag-and-drop the `.zip` into MO2's Downloads tab) and install it.
-          3. Enable **Dual Telekinesis VR** in the left pane and verify **`DualTelekinesisVR.esp`** is checked in the Plugins pane.
-          4. Launch Skyrim VR through SKSEVR. The **`Telekinesis (VR)`** spell is automatically added to your Alteration spells!
+          $tag        = $env:DTVR_TAG
+          $displayVer = $env:DTVR_DISPLAY_VER
+          $zipName    = $env:DTVR_ZIP_NAME
+          $zipPath    = $env:DTVR_ZIP_PATH
+          $title      = "Dual Telekinesis VR - $displayVer"
+          $notes      = @"
+          ### Idiot-Proof Mod Organizer 2 Installation / Update
+          1. Download **$zipName** below.
+          2. In **Mod Organizer 2**, click **Install a new mod from an archive** (or drag the zip into MO2's Downloads tab).
+          3. Enable the new version in MO2's left pane and uncheck or remove any older version — safe to swap or uninstall mid-save at any time!
+          4. Verify **DualTelekinesisVR.esp** is checked in the Plugins pane and launch Skyrim VR via SKSEVR.
 
-          **Requirements:** SKSEVR, VR Address Library for SKSEVR (already included in FUS). Zero external tools or hooks installed on your PC.
+          **Clean Footprint:** Zero Papyrus scripts, zero SKSE co-save data, zero edits to vanilla records, and zero external tools or hooks outside MO2.
           "@
 
           $existing = gh release view $tag 2>&1
           if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag "out/release/DualTelekinesisVR-MO2.zip" --clobber
+            gh release upload $tag $zipPath --clobber
             gh release edit $tag --title $title --notes $notes
           } else {
-            gh release create $tag "out/release/DualTelekinesisVR-MO2.zip" --title $title --notes $notes
+            gh release create $tag $zipPath --title $title --notes $notes
           }

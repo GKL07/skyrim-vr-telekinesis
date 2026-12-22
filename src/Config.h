@@ -35,9 +35,10 @@ namespace DTVR
 
 		// [WristControl]
 		bool  enableWristPushPull{ true };
-		float wristDeadzoneDegrees{ 25.0f };
-		float wristMaxTwistDegrees{ 75.0f };
-		float wristPullPushSpeed{ 750.0f };
+		float wristDeadzoneDegrees{ 20.0f };
+		float wristMaxTwistDegrees{ 85.0f };
+		float wristPullPushSpeed{ 900.0f };
+		float wristResponseCurve{ 2.0f };
 		bool  invertWristDirection{ false };
 
 		// [Damage]

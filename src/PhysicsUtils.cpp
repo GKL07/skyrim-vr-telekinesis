@@ -323,7 +323,7 @@ namespace DTVR::PhysicsUtils
 			}
 		}
 		if (auto* node = a_root->AsNode()) {
-			for (auto& child : node->children) {
+			for (auto& child : node->GetChildren()) {
 				if (child) {
 					CollectRigidBodies(child.get(), a_outBodies);
 				}
@@ -394,7 +394,7 @@ namespace DTVR::PhysicsUtils
 			}
 
 			if (auto* node = cur->AsNode()) {
-				for (auto& child : node->children) {
+				for (auto& child : node->GetChildren()) {
 					if (child) {
 						stack.push_back(child.get());
 					}

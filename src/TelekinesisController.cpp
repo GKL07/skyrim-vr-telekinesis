@@ -222,7 +222,7 @@ namespace DTVR
 			const auto knockState = actor->AsActorState()->GetKnockState();
 			const bool tryingToStand =
 				!actor->IsInRagdollState() ||
-				knockState == RE::KNOCK_STATE_ENUM::kBeginGetUp ||
+				knockState == RE::KNOCK_STATE_ENUM::kNormal ||
 				knockState == RE::KNOCK_STATE_ENUM::kGetUp;
 
 			if (a_slot.ragdollGraceTimer <= 0.0f && a_slot.reKnockCooldown <= 0.0f && tryingToStand) {

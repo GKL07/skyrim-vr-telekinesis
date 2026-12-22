@@ -5,6 +5,10 @@
 #include "RE/Skyrim.h"
 #include "SKSE/SKSE.h"
 
+#ifdef GetObject
+#	undef GetObject
+#endif
+
 #include <spdlog/sinks/basic_file_sink.h>
 
 #include <algorithm>

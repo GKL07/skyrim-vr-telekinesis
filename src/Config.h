@@ -22,22 +22,23 @@ namespace DTVR
 		bool  makeTargetHostile{ true };
 
 		// [Physics]
-		float weightDelaySeconds{ 0.20f };
-		float springStiffness{ 22.0f };
-		float springDamping{ 0.85f };
-		float maxPullSpeed{ 2400.0f };
-		float ragdollGravityCancel{ 0.90f };
-		float throwMultiplier{ 1.45f };
-		float maxThrowSpeed{ 2800.0f };
+		float weightDelaySeconds{ 0.08f };
+		float springStiffness{ 34.0f };
+		float springDamping{ 0.92f };
+		float maxPullSpeed{ 3600.0f };
+		float ragdollGravityCancel{ 0.96f };
+		float heldBodyAssistFactor{ 0.45f };
+		float throwMultiplier{ 1.55f };
+		float maxThrowSpeed{ 3800.0f };
 		float angularDamping{ 0.65f };
-		float secondaryBoneFollowFactor{ 0.70f };
-		float maxLinearVelocityClamp{ 3200.0f };
+		float secondaryBoneFollowFactor{ 0.95f };
+		float maxLinearVelocityClamp{ 4500.0f };
 
 		// [WristControl]
 		bool  enableWristPushPull{ true };
 		float wristDeadzoneDegrees{ 20.0f };
 		float wristMaxTwistDegrees{ 85.0f };
-		float wristPullPushSpeed{ 900.0f };
+		float wristPullPushSpeed{ 620.0f };
 		float wristResponseCurve{ 2.0f };
 		bool  invertWristDirection{ false };
 

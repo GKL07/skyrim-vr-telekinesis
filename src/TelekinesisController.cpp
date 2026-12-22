@@ -36,15 +36,20 @@ namespace DTVR
 	void TelekinesisController::HandSlot::Clear()
 	{
 		active = false;
+		probeCooldown = 0.0f;
 		targetHandle.reset();
 		targetFormID = 0;
 		isActor = false;
 		boneName = RE::BSFixedString{};
 		lastKnownBody = nullptr;
+		cached3DRoot = nullptr;
+		cachedActorBodies.clear();
+		cachedTotalMass = 0.0f;
 		localHitOffsetHavok = RE::NiPoint3{};
 		holdDistance = 200.0f;
 		laggedTargetPos = RE::NiPoint3{};
 		laggedTargetVel = RE::NiPoint3{};
+		currentReelVel = RE::NiPoint3{};
 		atDistanceLimit = false;
 		holdElapsed = 0.0f;
 		ragdollGraceTimer = 0.0f;
@@ -181,6 +186,7 @@ namespace DTVR
 			if (a_slot.active) {
 				ReleaseHand(a_slot, a_player, a_world, true);
 			}
+			a_slot.probeCooldown = 0.0f;
 			a_slot.wasCasting = false;
 			return;
 		}
@@ -194,9 +200,13 @@ namespace DTVR
 			return;
 		}
 
-		// If not holding a target yet, continuously probe along the aim ray while Trigger is held
+		// If not holding a target yet, probe immediately on first press then throttle to ~28 Hz while scanning empty air
 		if (!a_slot.active) {
-			TryBeginGrab(a_slot, a_player, a_world, pose);
+			a_slot.probeCooldown -= a_dt;
+			if (!a_slot.wasCasting || a_slot.probeCooldown <= 0.0f) {
+				a_slot.probeCooldown = 0.035f;
+				TryBeginGrab(a_slot, a_player, a_world, pose);
+			}
 			a_slot.wasCasting = isCasting;
 			return;
 		}
@@ -233,13 +243,14 @@ namespace DTVR
 			if (a_slot.ragdollGraceTimer <= 0.0f && a_slot.reKnockCooldown <= 0.0f && tryingToStand) {
 				PhysicsUtils::TriggerInstantRagdoll(actor, a_player, cfg.ragdollLargeCreatures, cfg.makeTargetHostile);
 				a_slot.reKnockCooldown = 0.25f;
+				a_slot.cached3DRoot = nullptr;  // Refresh cached bodies after re-knockdown
 			}
 		}
 
 		// Update pull/push hold distance from palm orientation (sideways = hold, up = pull, down = push)
 		UpdateWristDistance(a_slot, pose, a_dt);
 
-		// Compute 0.2-second weight-lagged target position
+		// Compute snappy weight-lagged target position
 		const RE::NiPoint3 rawTargetPos = pose.origin + pose.forward * a_slot.holdDistance;
 		const float        tau = std::max(0.01f, cfg.weightDelaySeconds);
 		const float        alpha = 1.0f - std::exp(-a_dt / tau);
@@ -247,35 +258,59 @@ namespace DTVR
 		a_slot.laggedTargetPos = prevLagged + (rawTargetPos - prevLagged) * alpha;
 		a_slot.laggedTargetVel = (a_slot.laggedTargetPos - prevLagged) * (1.0f / a_dt);
 
-		// Resolve rigid body and drive physics under Havok write lock
-		RE::hkpRigidBody* body = PhysicsUtils::ResolveTargetBody(ref, a_slot.boneName, a_slot.lastKnownBody);
+		// Cache resolved rigid body and actor ragdoll bone list per 3D root to avoid per-frame skeleton traversals
+		auto*      curRoot = ref->Get3D();
+		const bool needsBodyRefresh =
+			(curRoot != a_slot.cached3DRoot) ||
+			!a_slot.lastKnownBody ||
+			(actor && a_slot.cachedActorBodies.empty());
+
+		if (needsBodyRefresh) {
+			a_slot.cached3DRoot = curRoot;
+			a_slot.lastKnownBody = PhysicsUtils::ResolveTargetBody(ref, a_slot.boneName, a_slot.lastKnownBody);
+			a_slot.cachedActorBodies.clear();
+			a_slot.cachedTotalMass = 0.0f;
+			if (actor && curRoot) {
+				a_slot.cachedActorBodies.reserve(32);
+				PhysicsUtils::CollectRigidBodies(curRoot, a_slot.cachedActorBodies);
+			}
+		}
+
+		RE::hkpRigidBody* body = a_slot.lastKnownBody;
 		if (!body) {
 			a_slot.wasCasting = isCasting;
 			return;
 		}
-		a_slot.lastKnownBody = body;
 
-		std::vector<RE::hkpRigidBody*> actorBodies;
-		if (actor) {
-			actorBodies.reserve(32);
-			PhysicsUtils::CollectRigidBodies(actor->Get3D(), actorBodies);
-		}
+		// Avoid overwriting the other hand's directly held bone if both hands grab the same actor
+		const HandSlot&   otherSlot = _hands[a_slot.isLeft ? 1 : 0];
+		RE::hkpRigidBody* otherHeldBody =
+			(otherSlot.active && otherSlot.targetFormID == a_slot.targetFormID) ? otherSlot.lastKnownBody : nullptr;
 
 		{
 			RE::BSWriteLockGuard lock(a_world->worldLock);
 
 			// Cancel most gravity across all bones of a held actor's ragdoll so any bone can lift even a Giant smoothly
-			if (actor && !actorBodies.empty()) {
+			if (actor && !a_slot.cachedActorBodies.empty()) {
 				const float heldGrav = std::clamp(1.0f - cfg.ragdollGravityCancel, 0.0f, 1.0f);
-				for (auto* b : actorBodies) {
+				const bool  calcMass = (a_slot.cachedTotalMass <= 0.0f);
+				float       massSum = 0.0f;
+				for (auto* b : a_slot.cachedActorBodies) {
 					if (PhysicsUtils::IsDynamicBody(b)) {
 						b->motion.gravityFactor = heldGrav;
+						if (calcMass) {
+							massSum += b->motion.GetMass();
+						}
 					}
+				}
+				if (calcMass && massSum > 0.0f) {
+					a_slot.cachedTotalMass = massSum;
 				}
 			}
 
 			if (!PhysicsUtils::IsDynamicBody(body)) {
-				// Still waiting 1-2 frames for actor ragdoll transition to become dynamic
+				// Still waiting 1-2 frames for actor ragdoll transition to become dynamic; refresh cache next frame
+				a_slot.cached3DRoot = nullptr;
 				a_slot.wasCasting = isCasting;
 				return;
 			}
@@ -315,10 +350,10 @@ namespace DTVR
 				}
 			}
 
-			// Spring-damper velocity control toward lagged target position
+			// Strong spring-damper + velocity feedforward control toward lagged target position
 			const RE::NiPoint3 error = a_slot.laggedTargetPos - curGrabWorld;
 			const RE::NiPoint3 desiredVel = PhysicsUtils::ClampLength(
-				error * cfg.springStiffness + a_slot.laggedTargetVel * 0.65f,
+				error * cfg.springStiffness + a_slot.laggedTargetVel * 0.95f,
 				cfg.maxPullSpeed);
 
 			const RE::NiPoint3 cmdVel = PhysicsUtils::ClampLength(
@@ -326,6 +361,28 @@ namespace DTVR
 				cfg.maxLinearVelocityClamp);
 
 			body->SetLinearVelocity(PhysicsUtils::ToHavok(cmdVel));
+
+			// Mass-aware whole-body follow assist: prevents light/small bones (hands, feet, legs)
+			// from stretching or struggling to drag the rest of the ragdoll through Havok joints
+			if (actor && cfg.heldBodyAssistFactor > 0.001f && !a_slot.cachedActorBodies.empty()) {
+				const float grabbedMass = std::max(0.5f, body->motion.GetMass());
+				const float totalMass = std::max(grabbedMass, a_slot.cachedTotalMass);
+				const float massRatio = std::clamp(grabbedMass / totalMass, 0.02f, 1.0f);
+				const float assistScale = std::clamp(cfg.heldBodyAssistFactor * (1.35f - massRatio), 0.12f, 0.80f);
+				const float dualShare = otherHeldBody ? 0.5f : 1.0f;
+				const float blend = std::clamp(assistScale * dualShare * std::min(1.0f, a_dt * 26.0f), 0.04f, 0.70f);
+
+				for (auto* b : a_slot.cachedActorBodies) {
+					if (b == body || b == otherHeldBody || !PhysicsUtils::IsDynamicBody(b)) {
+						continue;
+					}
+					const RE::NiPoint3 bVel = PhysicsUtils::FromHavok(b->motion.linearVelocity);
+					const RE::NiPoint3 newBVel = PhysicsUtils::ClampLength(
+						bVel + (cmdVel - bVel) * blend,
+						cfg.maxLinearVelocityClamp);
+					b->SetLinearVelocity(PhysicsUtils::ToHavok(newBVel));
+				}
+			}
 
 			// Gentle angular damping to prevent wild spinning
 			if (cfg.angularDamping > 0.001f) {
@@ -400,6 +457,8 @@ namespace DTVR
 
 	void TelekinesisController::UpdateWristDistance(HandSlot& a_slot, const HandPose& a_pose, float a_dt)
 	{
+		a_slot.currentReelVel = RE::NiPoint3{};
+
 		const auto& cfg = Settings::Get();
 		if (!cfg.enableWristPushPull || !a_pose.hasPalmNormal) {
 			return;
@@ -434,10 +493,16 @@ namespace DTVR
 		// Positive tiltDeg = palm UP -> pull closer (-distance)
 		// Negative tiltDeg = palm DOWN -> push farther (+distance)
 		const float dir = (tiltDeg > 0.0f) ? -1.0f : 1.0f;
+		const float prevDist = a_slot.holdDistance;
 		const float newDist = std::clamp(
-			a_slot.holdDistance + dir * cfg.wristPullPushSpeed * factor * a_dt,
+			prevDist + dir * cfg.wristPullPushSpeed * factor * a_dt,
 			cfg.minHoldDistance,
 			cfg.maxHoldDistance);
+
+		const float actualDeltaDist = newDist - prevDist;
+		if (std::abs(actualDeltaDist) > 1e-4f) {
+			a_slot.currentReelVel = a_pose.forward * (actualDeltaDist / std::max(0.001f, a_dt));
+		}
 
 		const bool hitLimit = (newDist <= cfg.minHoldDistance + 0.5f && dir < 0.0f) ||
 							  (newDist >= cfg.maxHoldDistance - 0.5f && dir > 0.0f);
@@ -463,20 +528,34 @@ namespace DTVR
 		auto*       ref = refPtr.get();
 		auto*       actor = (ref && a_slot.isActor) ? ref->As<RE::Actor>() : nullptr;
 
-		// Compute throw velocity from rolling history buffer
+		// Compute throw velocity from rolling history buffer + active wrist push/pull momentum
 		RE::NiPoint3 throwVel{};
-		if (a_applyThrow && !a_slot.velocityHistory.empty()) {
-			const auto& newest = a_slot.velocityHistory.back();
-			const auto& oldest = a_slot.velocityHistory.front();
-			const float span = newest.time - oldest.time;
+		if (a_applyThrow) {
+			RE::NiPoint3 avgVel{};
+			if (!a_slot.velocityHistory.empty()) {
+				const auto& newest = a_slot.velocityHistory.back();
+				const auto& oldest = a_slot.velocityHistory.front();
+				const float span = newest.time - oldest.time;
 
-			RE::NiPoint3 avgVel = newest.vel;
-			if (span > 0.015f) {
-				const RE::NiPoint3 dispVel = (newest.pos - oldest.pos) * (1.0f / span);
-				avgVel = dispVel * 0.65f + newest.vel * 0.35f;
+				avgVel = newest.vel;
+				if (span > 0.015f) {
+					const RE::NiPoint3 dispVel = (newest.pos - oldest.pos) * (1.0f / span);
+					avgVel = dispVel * 0.65f + newest.vel * 0.35f;
+				}
+				// Blend lagged target velocity so snappy wrist flicks and pushes launch cleanly
+				avgVel = avgVel * 0.70f + a_slot.laggedTargetVel * 0.30f;
 			}
-			// Blend a touch of the lagged target velocity so snappy wrist flicks launch cleanly
-			avgVel = avgVel * 0.75f + a_slot.laggedTargetVel * 0.25f;
+
+			// Preserve active push/pull radial momentum when releasing mid-push or mid-pull without double-counting
+			const float reelSpeed = PhysicsUtils::Length(a_slot.currentReelVel);
+			if (reelSpeed > 10.0f) {
+				const RE::NiPoint3 reelDir = a_slot.currentReelVel * (1.0f / reelSpeed);
+				const float        alongReel = PhysicsUtils::Dot(avgVel, reelDir);
+				if (alongReel < reelSpeed) {
+					avgVel = avgVel + reelDir * (reelSpeed - alongReel);
+				}
+			}
+
 			throwVel = PhysicsUtils::ClampLength(avgVel * cfg.throwMultiplier, cfg.maxThrowSpeed);
 		}
 
@@ -493,12 +572,22 @@ namespace DTVR
 
 		// Apply throw impulse/velocity under write lock
 		if (a_applyThrow && ref && a_world) {
-			RE::hkpRigidBody* primaryBody = PhysicsUtils::ResolveTargetBody(ref, a_slot.boneName, a_slot.lastKnownBody);
+			auto*             curRoot = ref->Get3D();
+			RE::hkpRigidBody* primaryBody =
+				(curRoot && curRoot == a_slot.cached3DRoot && a_slot.lastKnownBody) ?
+                    a_slot.lastKnownBody :
+                    PhysicsUtils::ResolveTargetBody(ref, a_slot.boneName, a_slot.lastKnownBody);
 			if (primaryBody) {
-				std::vector<RE::hkpRigidBody*> actorBodies;
-				if (actor && actor->Get3D()) {
-					actorBodies.reserve(32);
-					PhysicsUtils::CollectRigidBodies(actor->Get3D(), actorBodies);
+				std::vector<RE::hkpRigidBody*> fallbackBodies;
+				const std::vector<RE::hkpRigidBody*>* actorBodiesPtr = nullptr;
+				if (actor && curRoot) {
+					if (curRoot == a_slot.cached3DRoot && !a_slot.cachedActorBodies.empty()) {
+						actorBodiesPtr = &a_slot.cachedActorBodies;
+					} else {
+						fallbackBodies.reserve(32);
+						PhysicsUtils::CollectRigidBodies(curRoot, fallbackBodies);
+						actorBodiesPtr = &fallbackBodies;
+					}
 				}
 
 				const float throwSpeed = PhysicsUtils::Length(throwVel);
@@ -507,9 +596,9 @@ namespace DTVR
 					if (PhysicsUtils::IsDynamicBody(primaryBody)) {
 						primaryBody->SetLinearVelocity(PhysicsUtils::ToHavok(throwVel));
 					}
-					if (actor && cfg.secondaryBoneFollowFactor > 0.01f) {
+					if (actor && actorBodiesPtr && cfg.secondaryBoneFollowFactor > 0.01f) {
 						const RE::hkVector4 sharedVel = PhysicsUtils::ToHavok(throwVel * cfg.secondaryBoneFollowFactor);
-						for (auto* b : actorBodies) {
+						for (auto* b : *actorBodiesPtr) {
 							if (b != primaryBody && PhysicsUtils::IsDynamicBody(b)) {
 								b->SetLinearVelocity(sharedVel);
 							}

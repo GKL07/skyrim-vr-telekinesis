@@ -306,15 +306,29 @@ namespace DTVR::PhysicsUtils
 		if (!a_root) {
 			return;
 		}
-		if (auto* rb = GetRigidBodyFromNode(a_root)) {
-			if (std::find(a_outBodies.begin(), a_outBodies.end(), rb) == a_outBodies.end()) {
-				a_outBodies.push_back(rb);
+
+		std::vector<RE::NiAVObject*> stack;
+		stack.reserve(128);
+		stack.push_back(a_root);
+
+		while (!stack.empty()) {
+			auto* cur = stack.back();
+			stack.pop_back();
+			if (!cur) {
+				continue;
 			}
-		}
-		if (auto* node = a_root->AsNode()) {
-			for (auto& child : node->GetChildren()) {
-				if (child) {
-					CollectRigidBodies(child.get(), a_outBodies);
+
+			if (auto* rb = GetRigidBodyFromNode(cur)) {
+				if (std::find(a_outBodies.begin(), a_outBodies.end(), rb) == a_outBodies.end()) {
+					a_outBodies.push_back(rb);
+				}
+			}
+
+			if (auto* node = cur->AsNode()) {
+				for (auto& child : node->GetChildren()) {
+					if (child) {
+						stack.push_back(child.get());
+					}
 				}
 			}
 		}
@@ -489,7 +503,10 @@ namespace DTVR::PhysicsUtils
 
 		for (std::size_t rIdx = 0; rIdx < rays.size(); ++rIdx) {
 			const auto& ray = rays[rIdx];
-			for (const auto layer : layers) {
+			// Center ray tests both kProjectile and kItemPick; cone-assist rays only test kProjectile to save Havok CPU time
+			const std::size_t layerCount = (rIdx == 0) ? layers.size() : 1;
+			for (std::size_t lIdx = 0; lIdx < layerCount; ++lIdx) {
+				const auto layer = layers[lIdx];
 				RE::bhkPickData pick{};
 				if (!RunSinglePick(a_world, a_player, ray.start, ray.end, layer, playerGroup, pick)) {
 					continue;

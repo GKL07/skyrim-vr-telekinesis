@@ -118,19 +118,21 @@ namespace DTVR
 			} else if (key == "fspringdamping") {
 				springDamping = std::clamp(ParseFloat(val, springDamping), 0.05f, 1.0f);
 			} else if (key == "fmaxpullspeed") {
-				maxPullSpeed = std::clamp(ParseFloat(val, maxPullSpeed), 100.0f, 8000.0f);
+				maxPullSpeed = std::clamp(ParseFloat(val, maxPullSpeed), 100.0f, 10000.0f);
 			} else if (key == "fragdollgravitycancel") {
 				ragdollGravityCancel = std::clamp(ParseFloat(val, ragdollGravityCancel), 0.0f, 1.0f);
+			} else if (key == "fheldbodyassistfactor") {
+				heldBodyAssistFactor = std::clamp(ParseFloat(val, heldBodyAssistFactor), 0.0f, 1.0f);
 			} else if (key == "fthrowmultiplier") {
 				throwMultiplier = std::clamp(ParseFloat(val, throwMultiplier), 0.1f, 5.0f);
 			} else if (key == "fmaxthrowspeed") {
-				maxThrowSpeed = std::clamp(ParseFloat(val, maxThrowSpeed), 100.0f, 8000.0f);
+				maxThrowSpeed = std::clamp(ParseFloat(val, maxThrowSpeed), 100.0f, 10000.0f);
 			} else if (key == "fangulardamping") {
 				angularDamping = std::clamp(ParseFloat(val, angularDamping), 0.0f, 1.0f);
 			} else if (key == "fsecondarybonefollowfactor") {
 				secondaryBoneFollowFactor = std::clamp(ParseFloat(val, secondaryBoneFollowFactor), 0.0f, 1.0f);
 			} else if (key == "fmaxlinearvelocityclamp") {
-				maxLinearVelocityClamp = std::clamp(ParseFloat(val, maxLinearVelocityClamp), 200.0f, 8000.0f);
+				maxLinearVelocityClamp = std::clamp(ParseFloat(val, maxLinearVelocityClamp), 200.0f, 12000.0f);
 			}
 			// [WristControl]
 			else if (key == "benablewristpushpull") {

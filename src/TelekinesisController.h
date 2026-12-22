@@ -25,16 +25,21 @@ namespace DTVR
 			bool                isLeft{ false };
 			bool                active{ false };
 			bool                wasCasting{ false };
+			float               probeCooldown{ 0.0f };
 			RE::ObjectRefHandle targetHandle{};
 			RE::FormID          targetFormID{ 0 };
 			bool                isActor{ false };
 			RE::BSFixedString   boneName{};
 			RE::hkpRigidBody*   lastKnownBody{ nullptr };
+			RE::NiAVObject*     cached3DRoot{ nullptr };
+			std::vector<RE::hkpRigidBody*> cachedActorBodies;
+			float               cachedTotalMass{ 0.0f };
 			RE::NiPoint3        localHitOffsetHavok{};
 
 			float        holdDistance{ 200.0f };
 			RE::NiPoint3 laggedTargetPos{};
 			RE::NiPoint3 laggedTargetVel{};
+			RE::NiPoint3 currentReelVel{};
 
 			// Palm-tilt distance control limit tracking
 			bool atDistanceLimit{ false };

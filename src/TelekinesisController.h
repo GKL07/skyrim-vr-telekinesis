@@ -36,16 +36,17 @@ namespace DTVR
 			RE::NiPoint3 laggedTargetPos{};
 			RE::NiPoint3 laggedTargetVel{};
 
-			// Parallel-transported wrist roll reference basis
-			RE::NiPoint3 refForward{ 0.0f, 1.0f, 0.0f };
-			RE::NiPoint3 refUp{ 0.0f, 0.0f, 1.0f };
-			bool         atDistanceLimit{ false };
+			// Palm-tilt distance control limit tracking
+			bool atDistanceLimit{ false };
 
-			// Ragdoll & impact tracking
+			// Ragdoll & actual-velocity impact tracking
+			float        holdElapsed{ 0.0f };
 			float        ragdollGraceTimer{ 0.0f };
 			float        reKnockCooldown{ 0.0f };
-			RE::NiPoint3 lastObservedVel{};
-			bool         hasObservedVel{ false };
+			RE::NiPoint3 prevActualVel{};
+			bool         hasPrevActualVel{ false };
+			RE::NiPoint3 lastCmdVel{};
+			bool         hasLastCmdVel{ false };
 
 			std::deque<VelocitySample> velocityHistory;
 
@@ -107,6 +108,8 @@ namespace DTVR
 			RE::PlayerCharacter*              a_player,
 			const std::vector<PendingImpact>& a_impacts);
 
+		void UpdateCrosshairs(RE::PlayerCharacter* a_player, RE::bhkWorld* a_world);
+
 		void IncrementActorGravityHold(RE::FormID a_actorFormID);
 		void DecrementActorGravityHold(RE::Actor* a_actor, RE::bhkWorld* a_world);
 		void RestoreActorGravity(RE::Actor* a_actor, RE::bhkWorld* a_world);
@@ -115,6 +118,7 @@ namespace DTVR
 		void RecordImpactTime(RE::FormID a_formID);
 
 		std::array<HandSlot, 2>                _hands{ HandSlot{ true }, HandSlot{ false } };
+		std::array<bool, 2>                    _droveCrosshair{ false, false };
 		std::vector<ThrownTarget>              _thrownTargets;
 		std::unordered_map<RE::FormID, int>    _actorGravityHoldCount;
 		std::unordered_map<RE::FormID, float>  _impactCooldowns;

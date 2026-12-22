@@ -31,6 +31,34 @@ namespace DTVR
 			const auto st = caster->state.get();
 			return st == RE::MagicCaster::State::kCasting || st == RE::MagicCaster::State::kCharging;
 		}
+
+		bool IsHandEquippedWithOurSpell(RE::PlayerCharacter* a_player, bool a_isLeft)
+		{
+			if (!a_player) {
+				return false;
+			}
+			auto* equipped = a_player->GetEquippedObject(a_isLeft);
+			if (!equipped) {
+				return false;
+			}
+			auto* spell = equipped->As<RE::SpellItem>();
+			return spell && SpellManager::Get().IsOurSpell(spell);
+		}
+
+		void SetSubtreeCulled(RE::NiAVObject* a_obj, bool a_cull)
+		{
+			if (!a_obj) {
+				return;
+			}
+			a_obj->SetAppCulled(a_cull);
+			if (auto* node = a_obj->AsNode()) {
+				for (auto& child : node->GetChildren()) {
+					if (child) {
+						SetSubtreeCulled(child.get(), a_cull);
+					}
+				}
+			}
+		}
 	}
 
 	void TelekinesisController::HandSlot::Clear()
@@ -46,10 +74,13 @@ namespace DTVR
 		laggedTargetPos = RE::NiPoint3{};
 		laggedTargetVel = RE::NiPoint3{};
 		atDistanceLimit = false;
+		holdElapsed = 0.0f;
 		ragdollGraceTimer = 0.0f;
 		reKnockCooldown = 0.0f;
-		lastObservedVel = RE::NiPoint3{};
-		hasObservedVel = false;
+		prevActualVel = RE::NiPoint3{};
+		hasPrevActualVel = false;
+		lastCmdVel = RE::NiPoint3{};
+		hasLastCmdVel = false;
 		velocityHistory.clear();
 	}
 
@@ -79,6 +110,7 @@ namespace DTVR
 			}
 		}
 
+		_droveCrosshair = { false, false };
 		_thrownTargets.clear();
 		_actorGravityHoldCount.clear();
 		_impactCooldowns.clear();
@@ -123,6 +155,7 @@ namespace DTVR
 					slot.Clear();
 				}
 			}
+			_droveCrosshair = { false, false };
 			_thrownTargets.clear();
 			return;
 		}
@@ -138,6 +171,9 @@ namespace DTVR
 		if (!pendingImpacts.empty()) {
 			ProcessPendingImpacts(a_player, pendingImpacts);
 		}
+
+		// Update dual-hand 3D VR aiming crosshairs
+		UpdateCrosshairs(a_player, world);
 	}
 
 	void TelekinesisController::UpdateHand(
@@ -206,9 +242,11 @@ namespace DTVR
 			return;
 		}
 
-		auto*      ref = refPtr.get();
-		auto*      actor = a_slot.isActor ? ref->As<RE::Actor>() : nullptr;
+		auto*       ref = refPtr.get();
+		auto*       actor = a_slot.isActor ? ref->As<RE::Actor>() : nullptr;
 		const auto& cfg = Settings::Get();
+
+		a_slot.holdElapsed += a_dt;
 
 		// Keep living actors in ragdoll while held (must run OUTSIDE worldLock)
 		if (actor && !actor->IsDead() && cfg.ragdollLivingActors) {
@@ -231,7 +269,7 @@ namespace DTVR
 			}
 		}
 
-		// Update pull/push hold distance from wrist twist (pronation/supination)
+		// Update pull/push hold distance from palm orientation (sideways = hold, up = pull, down = push)
 		UpdateWristDistance(a_slot, pose, a_dt);
 
 		// Compute 0.2-second weight-lagged target position
@@ -278,24 +316,34 @@ namespace DTVR
 			const RE::NiPoint3 curGrabWorld = PhysicsUtils::LocalHavokToWorldSkyrim(body, a_slot.localHitOffsetHavok);
 			const RE::NiPoint3 curVel = PhysicsUtils::FromHavok(body->motion.linearVelocity);
 
-			// Detect sudden slam / collision deceleration while swinging target into walls/floors/NPCs
-			if (cfg.enableImpactDamage && a_slot.hasObservedVel) {
-				const float prevSpeed = PhysicsUtils::Length(a_slot.lastObservedVel);
-				if (prevSpeed > cfg.minImpactSpeed) {
-					const RE::NiPoint3 prevDir = a_slot.lastObservedVel * (1.0f / prevSpeed);
-					const float        velAlongPrev = PhysicsUtils::Dot(curVel, prevDir);
-					const float        decel = prevSpeed - velAlongPrev;
-					if (decel >= cfg.minImpactSpeed) {
-						PendingImpact imp{};
-						imp.sourceHandle = a_slot.targetHandle;
-						imp.sourceFormID = a_slot.targetFormID;
-						imp.impactPos = curGrabWorld;
-						imp.impactDir = prevDir;
-						imp.impactSpeed = decel;
-						imp.mass = std::max(1.0f, body->motion.GetMass());
-						imp.sourceIsActor = a_slot.isActor;
-						imp.hapticHand = a_slot.isLeft ? 0 : 1;
-						a_outImpacts.push_back(imp);
+			// Detect real high-speed wall/floor/NPC slams while holding:
+			// Compare ACTUAL Havok velocity frame-to-frame (never our commanded spring velocity),
+			// skip the grab/lift startup grace window, and require our hand to still be pushing
+			// in the same direction so braking/reversing in open air never causes false damage.
+			if (cfg.enableImpactDamage &&
+				a_slot.holdElapsed >= cfg.grabDamageGraceSeconds &&
+				a_slot.hasPrevActualVel &&
+				a_slot.hasLastCmdVel) {
+				const float prevSpeed = PhysicsUtils::Length(a_slot.prevActualVel);
+				const float cmdSpeed = PhysicsUtils::Length(a_slot.lastCmdVel);
+				if (prevSpeed >= cfg.minHeldImpactSpeed && cmdSpeed >= cfg.minHeldImpactSpeed * 0.75f) {
+					const RE::NiPoint3 prevDir = a_slot.prevActualVel * (1.0f / prevSpeed);
+					const RE::NiPoint3 cmdDir = a_slot.lastCmdVel * (1.0f / cmdSpeed);
+					if (PhysicsUtils::Dot(cmdDir, prevDir) > 0.35f) {
+						const float velAlongPrev = PhysicsUtils::Dot(curVel, prevDir);
+						const float decel = prevSpeed - velAlongPrev;
+						if (decel >= cfg.minHeldImpactSpeed) {
+							PendingImpact imp{};
+							imp.sourceHandle = a_slot.targetHandle;
+							imp.sourceFormID = a_slot.targetFormID;
+							imp.impactPos = curGrabWorld;
+							imp.impactDir = prevDir;
+							imp.impactSpeed = decel;
+							imp.mass = std::max(1.0f, body->motion.GetMass());
+							imp.sourceIsActor = a_slot.isActor;
+							imp.hapticHand = a_slot.isLeft ? 0 : 1;
+							a_outImpacts.push_back(imp);
+						}
 					}
 				}
 			}
@@ -319,8 +367,10 @@ namespace DTVR
 				body->SetAngularVelocity(PhysicsUtils::NiToHkRaw(angVel));
 			}
 
-			a_slot.lastObservedVel = cmdVel;
-			a_slot.hasObservedVel = true;
+			a_slot.prevActualVel = curVel;
+			a_slot.hasPrevActualVel = true;
+			a_slot.lastCmdVel = cmdVel;
+			a_slot.hasLastCmdVel = true;
 
 			// Record rolling velocity history for throwing on release
 			a_slot.velocityHistory.push_back(VelocitySample{ _elapsedTime, curGrabWorld, cmdVel });
@@ -358,10 +408,6 @@ namespace DTVR
 		a_slot.holdDistance = std::clamp(cand.distance, cfg.minHoldDistance, cfg.maxHoldDistance);
 		a_slot.laggedTargetPos = cand.hitPosWorld;
 		a_slot.laggedTargetVel = RE::NiPoint3{};
-
-		// Capture initial wrist orientation for neutral-relative wrist twist pull/push
-		a_slot.refForward = a_pose.forward;
-		a_slot.refUp = a_pose.up;
 		a_slot.ragdollGraceTimer = 0.25f;
 
 		if (cand.isActor && cand.actor) {
@@ -388,42 +434,39 @@ namespace DTVR
 	void TelekinesisController::UpdateWristDistance(HandSlot& a_slot, const HandPose& a_pose, float a_dt)
 	{
 		const auto& cfg = Settings::Get();
-		if (!cfg.enableWristPushPull) {
+		if (!cfg.enableWristPushPull || !a_pose.hasPalmNormal) {
 			return;
 		}
 
-		// Parallel-transport neutral up vector from previous aim direction -> current aim direction
-		// so swinging your arm up/down/left/right NEVER produces false wrist twist.
-		a_slot.refUp = PhysicsUtils::ParallelTransport(a_slot.refUp, a_slot.refForward, a_pose.forward);
-		a_slot.refForward = a_pose.forward;
+		// Project world-up perpendicular to the aim ray so aiming up or down still gives full pull/push range.
+		// Palm facing sideways => palmUpDot ~ 0 (hold distance locked).
+		// Palm facing UP       => palmUpDot > 0 (pull closer).
+		// Palm facing DOWN     => palmUpDot < 0 (push farther away).
+		constexpr RE::NiPoint3 kWorldUp{ 0.0f, 0.0f, 1.0f };
+		const RE::NiPoint3     projUp = kWorldUp - a_pose.forward * PhysicsUtils::Dot(kWorldUp, a_pose.forward);
+		const float            projLen = PhysicsUtils::Length(projUp);
+		const RE::NiPoint3     refUp = (projLen > 0.15f) ? (projUp * (1.0f / projLen)) : kWorldUp;
 
-		const float sinRoll = PhysicsUtils::Dot(PhysicsUtils::Cross(a_slot.refUp, a_pose.up), a_pose.forward);
-		const float cosRoll = std::clamp(PhysicsUtils::Dot(a_slot.refUp, a_pose.up), -1.0f, 1.0f);
-		float       rollDeg = std::atan2(sinRoll, cosRoll) * kRadToDeg;
-
-		// Mirror left vs right so supination (twisting palm up) pulls closer on BOTH hands,
-		// and pronation (twisting palm down) pushes farther away on BOTH hands.
-		if (a_slot.isLeft) {
-			rollDeg = -rollDeg;
-		}
+		const float palmUpDot = std::clamp(PhysicsUtils::Dot(a_pose.palmNormal, refUp), -1.0f, 1.0f);
+		float       tiltDeg = std::asin(palmUpDot) * kRadToDeg;
 		if (cfg.invertWristDirection) {
-			rollDeg = -rollDeg;
+			tiltDeg = -tiltDeg;
 		}
 
-		const float absRoll = std::abs(rollDeg);
-		if (absRoll <= cfg.wristDeadzoneDegrees) {
+		const float absTilt = std::abs(tiltDeg);
+		if (absTilt <= cfg.wristDeadzoneDegrees) {
 			a_slot.atDistanceLimit = false;
 			return;
 		}
 
 		const float span = std::max(1.0f, cfg.wristMaxTwistDegrees - cfg.wristDeadzoneDegrees);
-		const float t = std::clamp((absRoll - cfg.wristDeadzoneDegrees) / span, 0.0f, 1.0f);
-		// Smooth quadratic curve for fine control near deadzone and fast reeling at full twist
-		const float factor = t * (0.4f + 0.6f * t);
+		const float t = std::clamp((absTilt - cfg.wristDeadzoneDegrees) / span, 0.0f, 1.0f);
+		// Smooth ramp: fine control near deadzone, brisk reeling when palm is fully up or down
+		const float factor = t * (0.35f + 0.65f * t);
 
-		// Positive rollDeg = twist outward/palm-up -> pull closer (-distance)
-		// Negative rollDeg = twist inward/palm-down -> push farther (+distance)
-		const float dir = (rollDeg > 0.0f) ? -1.0f : 1.0f;
+		// Positive tiltDeg = palm UP -> pull closer (-distance)
+		// Negative tiltDeg = palm DOWN -> push farther (+distance)
+		const float dir = (tiltDeg > 0.0f) ? -1.0f : 1.0f;
 		const float newDist = std::clamp(
 			a_slot.holdDistance + dir * cfg.wristPullPushSpeed * factor * a_dt,
 			cfg.minHoldDistance,
@@ -623,7 +666,8 @@ namespace DTVR
 		}
 
 		for (const auto& imp : a_impacts) {
-			const float excessSpeed = std::max(0.0f, imp.impactSpeed - cfg.minImpactSpeed);
+			const float threshold = (imp.hapticHand >= 0) ? cfg.minHeldImpactSpeed : cfg.minImpactSpeed;
+			const float excessSpeed = std::max(0.0f, imp.impactSpeed - threshold);
 			const float massFactor = std::clamp(0.75f + std::sqrt(imp.mass) * 0.12f, 0.75f, 2.5f);
 			const float damage = std::clamp(excessSpeed * cfg.damagePerSpeed * massFactor, 1.0f, cfg.maxImpactDamage);
 
@@ -671,7 +715,7 @@ namespace DTVR
 							otherActor->DoDamage(damage, a_player, false);
 							RecordImpactTime(otherActor->GetFormID());
 
-							if (cfg.ragdollLivingActors && imp.impactSpeed >= cfg.minImpactSpeed * 1.25f) {
+							if (cfg.ragdollLivingActors && imp.impactSpeed >= threshold * 1.25f) {
 								PhysicsUtils::TriggerInstantRagdoll(otherActor, a_player, cfg.ragdollLargeCreatures, cfg.makeTargetHostile);
 							} else if (cfg.makeTargetHostile && !otherActor->IsPlayerTeammate() && !otherActor->IsInCombat()) {
 								otherActor->StartCombat(a_player);
@@ -692,6 +736,91 @@ namespace DTVR
 					}
 				}
 			}
+		}
+	}
+
+	void TelekinesisController::UpdateCrosshairs(RE::PlayerCharacter* a_player, RE::bhkWorld* a_world)
+	{
+		if (!a_player || !a_world) {
+			return;
+		}
+
+		auto* vrNodes = a_player->GetVRNodeData();
+		if (!vrNodes) {
+			return;
+		}
+
+		const auto& cfg = Settings::Get();
+		const bool  weaponDrawn = a_player->AsActorState()->IsWeaponDrawn();
+		const bool  leftHandedMode = PhysicsUtils::IsLeftHandedVRMode();
+
+		const RE::NiPoint3 hmdPos = vrNodes->HmdNode ? vrNodes->HmdNode->world.translate : a_player->GetPosition();
+
+		for (int i = 0; i < 2; ++i) {
+			const bool isLeft = (i == 0);
+			const bool isPrimary = (isLeft == leftHandedMode);
+			auto*      crosshairNode = isPrimary ? vrNodes->CrosshairParent.get() : vrNodes->CrosshairSecondaryParent.get();
+			if (!crosshairNode) {
+				_droveCrosshair[i] = false;
+				continue;
+			}
+
+			const bool hasOurSpell = IsHandEquippedWithOurSpell(a_player, isLeft);
+			if (!hasOurSpell) {
+				// Let Skyrim VR manage this hand's native crosshair without interference
+				_droveCrosshair[i] = false;
+				continue;
+			}
+
+			const bool shouldShow = cfg.enableCrosshair && weaponDrawn && !_hands[i].active;
+			if (!shouldShow) {
+				SetSubtreeCulled(crosshairNode, true);
+				_droveCrosshair[i] = false;
+				continue;
+			}
+
+			const HandPose pose = PhysicsUtils::GetHandAimPose(a_player, isLeft);
+			if (!pose.valid) {
+				SetSubtreeCulled(crosshairNode, true);
+				_droveCrosshair[i] = false;
+				continue;
+			}
+
+			const CrosshairHit hit = PhysicsUtils::CastCrosshairRay(a_world, a_player, pose, cfg.maxGrabDistance);
+
+			RE::NiPoint3 targetWorldPos{};
+			if (hit.hitAnything) {
+				// Pull slightly back toward the hand to prevent Z-fighting / clipping into walls or NPCs
+				const float pullBack = std::min(6.0f, hit.distance * 0.10f);
+				targetWorldPos = hit.hitPosWorld - pose.forward * pullBack;
+			} else {
+				const float fallbackDist = std::min(750.0f, cfg.maxGrabDistance);
+				targetWorldPos = pose.origin + pose.forward * fallbackDist;
+			}
+
+			// Maintain comfortable constant angular size in VR and pulse slightly larger over grabbable targets
+			const float distToHmd = std::max(30.0f, PhysicsUtils::Length(targetWorldPos - hmdPos));
+			const float targetPulse = hit.hitGrabbable ? 1.28f : 1.0f;
+			const float desiredWorldScale =
+				std::clamp(distToHmd / 220.0f, 0.35f, 3.5f) *
+				std::max(0.1f, cfg.crosshairScale) *
+				targetPulse;
+
+			if (auto* parent = crosshairNode->parent) {
+				const auto& pw = parent->world;
+				const float invScale = (std::abs(pw.scale) > 1e-4f) ? (1.0f / pw.scale) : 1.0f;
+				crosshairNode->local.translate = pw.rotate.Transpose() * ((targetWorldPos - pw.translate) * invScale);
+				crosshairNode->local.scale = desiredWorldScale * invScale;
+			} else {
+				crosshairNode->local.translate = targetWorldPos;
+				crosshairNode->local.scale = desiredWorldScale;
+			}
+
+			SetSubtreeCulled(crosshairNode, false);
+
+			RE::NiUpdateData ud{ 0.0f, RE::NiUpdateData::Flag::kNone };
+			crosshairNode->Update(ud);
+			_droveCrosshair[i] = true;
 		}
 	}
 

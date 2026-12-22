@@ -8,6 +8,8 @@ namespace DTVR
 		bool  autoAddSpell{ true };
 		float magickaCostPerSecond{ 1.0f };
 		bool  enableHaptics{ true };
+		bool  enableCrosshair{ true };
+		float crosshairScale{ 1.0f };
 		bool  debugLogging{ false };
 
 		// [Grab]
@@ -33,17 +35,19 @@ namespace DTVR
 
 		// [WristControl]
 		bool  enableWristPushPull{ true };
-		float wristDeadzoneDegrees{ 22.0f };
+		float wristDeadzoneDegrees{ 25.0f };
 		float wristMaxTwistDegrees{ 75.0f };
-		float wristPullPushSpeed{ 520.0f };
+		float wristPullPushSpeed{ 750.0f };
 		bool  invertWristDirection{ false };
 
 		// [Damage]
 		bool  enableImpactDamage{ true };
-		float minImpactSpeed{ 420.0f };
-		float damagePerSpeed{ 0.055f };
+		float grabDamageGraceSeconds{ 0.65f };
+		float minImpactSpeed{ 550.0f };
+		float minHeldImpactSpeed{ 680.0f };
+		float damagePerSpeed{ 0.045f };
 		float maxImpactDamage{ 250.0f };
-		float impactCooldownSeconds{ 0.25f };
+		float impactCooldownSeconds{ 0.40f };
 		float collateralRadius{ 95.0f };
 		float thrownTrackDuration{ 2.5f };
 

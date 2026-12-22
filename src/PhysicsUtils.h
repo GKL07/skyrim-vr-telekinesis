@@ -8,6 +8,8 @@ namespace DTVR
 		RE::NiPoint3 forward{ 0.0f, 1.0f, 0.0f };
 		RE::NiPoint3 right{ 1.0f, 0.0f, 0.0f };
 		RE::NiPoint3 up{ 0.0f, 0.0f, 1.0f };
+		RE::NiPoint3 palmNormal{ 0.0f, 0.0f, 0.0f };
+		bool         hasPalmNormal{ false };
 		bool         valid{ false };
 	};
 
@@ -25,11 +27,19 @@ namespace DTVR
 		bool               valid{ false };
 	};
 
+	struct CrosshairHit
+	{
+		RE::NiPoint3 hitPosWorld{};
+		float        distance{ 0.0f };
+		bool         hitAnything{ false };
+		bool         hitGrabbable{ false };
+	};
+
 	namespace PhysicsUtils
 	{
 		// Scale conversion between Skyrim world units and Havok meters
-		[[nodiscard]] float        GetWorldScale();
-		[[nodiscard]] float        GetWorldScaleInverse();
+		[[nodiscard]] float         GetWorldScale();
+		[[nodiscard]] float         GetWorldScaleInverse();
 		[[nodiscard]] RE::hkVector4 ToHavok(const RE::NiPoint3& a_skyrimVec);
 		[[nodiscard]] RE::NiPoint3  FromHavok(const RE::hkVector4& a_havokVec);
 		[[nodiscard]] RE::NiPoint3  HkToNiRaw(const RE::hkVector4& a_vec);
@@ -42,17 +52,11 @@ namespace DTVR
 		[[nodiscard]] RE::NiPoint3 Normalize(const RE::NiPoint3& a_v, const RE::NiPoint3& a_fallback = { 0.0f, 1.0f, 0.0f });
 		[[nodiscard]] RE::NiPoint3 ClampLength(const RE::NiPoint3& a_v, float a_maxLen);
 
-		// Rotate a vector via minimal-arc parallel transport from oldDir -> newDir (both unit vectors)
-		[[nodiscard]] RE::NiPoint3 ParallelTransport(
-			const RE::NiPoint3& a_vec,
-			const RE::NiPoint3& a_fromDir,
-			const RE::NiPoint3& a_toDir);
-
 		// Transform points between hkpRigidBody local space (Havok units) and world space (Skyrim units)
 		[[nodiscard]] RE::NiPoint3 LocalHavokToWorldSkyrim(const RE::hkpRigidBody* a_body, const RE::NiPoint3& a_localHavok);
 		[[nodiscard]] RE::NiPoint3 WorldSkyrimToLocalHavok(const RE::hkpRigidBody* a_body, const RE::NiPoint3& a_worldSkyrim);
 
-		// VR hand aim ray & controller helpers
+		// VR hand aim ray, palm orientation, & controller helpers
 		[[nodiscard]] bool     IsLeftHandedVRMode();
 		[[nodiscard]] HandPose GetHandAimPose(RE::PlayerCharacter* a_player, bool a_isLeftHand);
 		void                   TriggerHaptic(bool a_isLeftHand, float a_durationNormalized);
@@ -85,6 +89,14 @@ namespace DTVR
 			const HandPose&      a_pose,
 			float                a_maxDist,
 			float                a_coneRadius);
+
+		// Fast raycast for positioning the 3D VR aiming crosshair
+		// Caller must NOT hold worldLock.
+		[[nodiscard]] CrosshairHit CastCrosshairRay(
+			RE::bhkWorld*        a_world,
+			RE::PlayerCharacter* a_player,
+			const HandPose&      a_pose,
+			float                a_maxDist);
 
 		// Trigger instant ragdoll on any living actor (including giants/large creatures when enabled)
 		// Caller must NOT hold worldLock.

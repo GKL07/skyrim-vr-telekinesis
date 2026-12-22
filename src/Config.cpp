@@ -64,7 +64,6 @@ namespace DTVR
 
 		std::string line;
 		while (std::getline(file, line)) {
-			// Strip inline comments starting with ';' or '#'
 			if (const auto commentPos = line.find_first_of(";#"); commentPos != std::string::npos) {
 				line.erase(commentPos);
 			}
@@ -88,6 +87,10 @@ namespace DTVR
 				magickaCostPerSecond = std::max(0.0f, ParseFloat(val, magickaCostPerSecond));
 			} else if (key == "benablehaptics") {
 				enableHaptics = ParseBool(val, enableHaptics);
+			} else if (key == "benablecrosshair") {
+				enableCrosshair = ParseBool(val, enableCrosshair);
+			} else if (key == "fcrosshairscale") {
+				crosshairScale = std::clamp(ParseFloat(val, crosshairScale), 0.2f, 4.0f);
 			} else if (key == "bdebuglogging") {
 				debugLogging = ParseBool(val, debugLogging);
 			}
@@ -135,7 +138,7 @@ namespace DTVR
 			} else if (key == "fwristdeadzonedegrees") {
 				wristDeadzoneDegrees = std::clamp(ParseFloat(val, wristDeadzoneDegrees), 2.0f, 60.0f);
 			} else if (key == "fwristmaxtwistdegrees") {
-				wristMaxTwistDegrees = std::clamp(ParseFloat(val, wristMaxTwistDegrees), 30.0f, 150.0f);
+				wristMaxTwistDegrees = std::clamp(ParseFloat(val, wristMaxTwistDegrees), 30.0f, 90.0f);
 			} else if (key == "fwristpullpushspeed") {
 				wristPullPushSpeed = std::clamp(ParseFloat(val, wristPullPushSpeed), 50.0f, 4000.0f);
 			} else if (key == "binvertwristdirection") {
@@ -144,8 +147,12 @@ namespace DTVR
 			// [Damage]
 			else if (key == "benableimpactdamage") {
 				enableImpactDamage = ParseBool(val, enableImpactDamage);
+			} else if (key == "fgrabdamagegraceseconds") {
+				grabDamageGraceSeconds = std::clamp(ParseFloat(val, grabDamageGraceSeconds), 0.0f, 5.0f);
 			} else if (key == "fminimpactspeed") {
 				minImpactSpeed = std::clamp(ParseFloat(val, minImpactSpeed), 50.0f, 4000.0f);
+			} else if (key == "fminheldimpactspeed") {
+				minHeldImpactSpeed = std::clamp(ParseFloat(val, minHeldImpactSpeed), 50.0f, 4000.0f);
 			} else if (key == "fdamageperspeed") {
 				damagePerSpeed = std::clamp(ParseFloat(val, damagePerSpeed), 0.001f, 5.0f);
 			} else if (key == "fmaximpactdamage") {
@@ -163,11 +170,11 @@ namespace DTVR
 			maxHoldDistance = minHoldDistance + 100.0f;
 		}
 		if (wristMaxTwistDegrees <= wristDeadzoneDegrees) {
-			wristMaxTwistDegrees = wristDeadzoneDegrees + 30.0f;
+			wristMaxTwistDegrees = std::min(88.0f, wristDeadzoneDegrees + 30.0f);
 		}
 
 		SKSE::log::info(
-			"Loaded config: AutoAdd={}, Magicka/s={:.2f}, WeightDelay={:.2f}s, WristPushPull={}, ImpactDamage={}",
-			autoAddSpell, magickaCostPerSecond, weightDelaySeconds, enableWristPushPull, enableImpactDamage);
+			"Loaded config: AutoAdd={}, Magicka/s={:.2f}, Crosshair={}, WeightDelay={:.2f}s, PalmSpeed={:.0f}, Grace={:.2f}s",
+			autoAddSpell, magickaCostPerSecond, enableCrosshair, weightDelaySeconds, wristPullPushSpeed, grabDamageGraceSeconds);
 	}
 }

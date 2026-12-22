@@ -58,7 +58,6 @@ namespace DTVR::PhysicsUtils
 				return false;
 			}
 
-			// Ignore self-hits on player
 			auto* ref = RE::TESHavokUtilities::FindCollidableRef(*a_outPick.rayOutput.rootCollidable);
 			if (ref == a_player) {
 				return false;
@@ -141,36 +140,6 @@ namespace DTVR::PhysicsUtils
 		return a_v;
 	}
 
-	RE::NiPoint3 ParallelTransport(
-		const RE::NiPoint3& a_vec,
-		const RE::NiPoint3& a_fromDir,
-		const RE::NiPoint3& a_toDir)
-	{
-		const float d = std::clamp(Dot(a_fromDir, a_toDir), -1.0f, 1.0f);
-		if (d > 0.99995f) {
-			// Re-orthogonalize against toDir
-			return Normalize(a_vec - a_toDir * Dot(a_vec, a_toDir), a_vec);
-		}
-		if (d < -0.9995f) {
-			// Near 180-degree flip: reflect safely
-			return Normalize(a_vec - a_toDir * Dot(a_vec, a_toDir), a_vec);
-		}
-
-		// Rodrigues rotation around axis = normalize(fromDir x toDir) by angle = acos(d)
-		const RE::NiPoint3 axis = Normalize(Cross(a_fromDir, a_toDir));
-		const float        angle = std::acos(d);
-		const float        cosA = std::cos(angle);
-		const float        sinA = std::sin(angle);
-
-		const RE::NiPoint3 rotated =
-			a_vec * cosA +
-			Cross(axis, a_vec) * sinA +
-			axis * (Dot(axis, a_vec) * (1.0f - cosA));
-
-		// Keep strictly perpendicular to toDir
-		return Normalize(rotated - a_toDir * Dot(rotated, a_toDir), rotated);
-	}
-
 	RE::NiPoint3 LocalHavokToWorldSkyrim(const RE::hkpRigidBody* a_body, const RE::NiPoint3& a_localHavok)
 	{
 		const auto&        t = a_body->motion.motionState.transform;
@@ -231,8 +200,6 @@ namespace DTVR::PhysicsUtils
 		}
 
 		const bool leftHandedMode = IsLeftHandedVRMode();
-		// In standard right-handed mode: Primary = Right, Secondary = Left.
-		// In left-handed mode: Primary = Left, Secondary = Right.
 		const bool isPrimary = (a_isLeftHand == leftHandedMode);
 
 		RE::NiNode* aimNode = isPrimary ? vrNodes->PrimaryMagicAimNode.get() : vrNodes->SecondaryMagicAimNode.get();
@@ -245,11 +212,34 @@ namespace DTVR::PhysicsUtils
 		const auto& wt = chosen->world;
 		pose.origin = wt.translate;
 
-		// In Skyrim VR NiMatrix3, column 1 (Y) is forward along the magic aim ray,
-		// column 0 (X) is right, column 2 (Z) is up.
+		// In Skyrim VR NiMatrix3: X = right, Y = forward (aim direction), Z = up
 		pose.right = Normalize(wt.rotate.GetVectorX(), { 1.0f, 0.0f, 0.0f });
 		pose.forward = Normalize(wt.rotate.GetVectorY(), { 0.0f, 1.0f, 0.0f });
 		pose.up = Normalize(wt.rotate.GetVectorZ(), { 0.0f, 0.0f, 1.0f });
+
+		// Compute true world-space palm normal using the exact VR hand bone (matches HIGGS + VRIK on Quest 3)
+		RE::NiAVObject* handBone = a_isLeftHand ? vrNodes->NPCLHnd.get() : vrNodes->NPCRHnd.get();
+		if (!handBone) {
+			if (auto* root3p = a_player->Get3D(false)) {
+				static const RE::BSFixedString kLeftHandName("NPC L Hand [LHnd]");
+				static const RE::BSFixedString kRightHandName("NPC R Hand [RHnd]");
+				handBone = root3p->GetObjectByName(a_isLeftHand ? kLeftHandName : kRightHandName);
+			}
+		}
+
+		if (handBone) {
+			// Verified HIGGS hand-space palm normal pointing straight out of the open palm:
+			// Right hand: (-0.018, -0.965, 0.261); Left hand mirrors X.
+			RE::NiPoint3 palmLocal{ a_isLeftHand ? 0.018f : -0.018f, -0.965f, 0.261f };
+			pose.palmNormal = Normalize(handBone->world.rotate * palmLocal, pose.right);
+			pose.hasPalmNormal = true;
+		} else if (wandNode) {
+			// Fallback on raw VR wand node: right palm faces inward (-X), left palm faces inward (+X)
+			const RE::NiPoint3 wandRight = Normalize(wandNode->world.rotate.GetVectorX(), { 1.0f, 0.0f, 0.0f });
+			pose.palmNormal = a_isLeftHand ? wandRight : (wandRight * -1.0f);
+			pose.hasPalmNormal = true;
+		}
+
 		pose.valid = true;
 		return pose;
 	}
@@ -286,7 +276,6 @@ namespace DTVR::PhysicsUtils
 		if (!a_collidable) {
 			return nullptr;
 		}
-		// hkpWorldObject::BroadPhaseType::kEntity == 1
 		if (a_collidable->broadPhaseHandle.type != 1) {
 			return nullptr;
 		}
@@ -384,8 +373,7 @@ namespace DTVR::PhysicsUtils
 				const RE::NiPoint3 dp = bonePos - a_worldPoint;
 				const float        distPointSq = Dot(dp, dp);
 				const float        distRaySq = PointToRayDistanceSq(bonePos, a_rayOrigin, a_rayDir);
-				// Blend distance to exact hit point and distance to aim ray
-				const float score = distPointSq * 0.65f + distRaySq * 0.35f;
+				const float        score = distPointSq * 0.65f + distRaySq * 0.35f;
 				if (score < bestScore) {
 					bestScore = score;
 					bestNode = cur;
@@ -421,7 +409,6 @@ namespace DTVR::PhysicsUtils
 			return nullptr;
 		}
 
-		// 1. Prefer exact bone name lookup (works seamlessly across ragdoll transitions!)
 		if (!a_boneName.empty()) {
 			if (auto* boneObj = root->GetObjectByName(a_boneName)) {
 				if (auto* rb = GetRigidBodyFromNode(boneObj)) {
@@ -430,7 +417,6 @@ namespace DTVR::PhysicsUtils
 			}
 		}
 
-		// 2. Otherwise verify lastKnownBody is still part of this ref's 3D hierarchy
 		std::vector<RE::hkpRigidBody*> bodies;
 		bodies.reserve(24);
 		CollectRigidBodies(root, bodies);
@@ -442,7 +428,6 @@ namespace DTVR::PhysicsUtils
 			}
 		}
 
-		// 3. Fallback to first dynamic body on the ref
 		for (auto* b : bodies) {
 			if (IsDynamicBody(b)) {
 				return b;
@@ -467,11 +452,9 @@ namespace DTVR::PhysicsUtils
 		a_player->GetCollisionFilterInfo(playerFilter);
 		const std::uint32_t playerGroup = playerFilter.GetSystemGroup();
 
-		// Offset ray start slightly past hand mesh to avoid self-collision
 		const RE::NiPoint3 baseStart = a_pose.origin + a_pose.forward * 14.0f;
 		const float        rayLen = std::max(50.0f, a_maxDist - 14.0f);
 
-		// Build center ray + 4 subtle cone-assist rays
 		struct RayDef
 		{
 			RE::NiPoint3 start;
@@ -495,7 +478,6 @@ namespace DTVR::PhysicsUtils
 			}
 		}
 
-		// Acquire Havok read lock for raycasts & collidable inspection
 		RE::BSReadLockGuard lock(a_world->worldLock);
 
 		const std::array<RE::COL_LAYER, 2> layers = {
@@ -515,12 +497,10 @@ namespace DTVR::PhysicsUtils
 
 				const auto* collidable = pick.rayOutput.rootCollidable;
 				const auto  hitLayer = collidable->GetCollisionLayer();
-
-				// If center ray directly hits a solid wall/terrain closer than any assist ray, respect occlusion
 				const float frac = pick.rayOutput.hitFraction;
+
 				if (!IsGrabbableLayer(hitLayer)) {
 					if (rIdx == 0 && frac < bestFraction) {
-						// Static geometry blocks anything behind it on center ray
 						bestFraction = frac;
 					}
 					continue;
@@ -535,7 +515,6 @@ namespace DTVR::PhysicsUtils
 				auto* hitNode = RE::TESHavokUtilities::FindCollidableObject(*collidable);
 				auto* hitBody = GetRigidBodyFromCollidable(collidable);
 
-				// Non-actors must have a movable dynamic rigid body (no grabbing static walls/furniture)
 				if (!actor) {
 					if (!hitBody || !IsDynamicBody(hitBody)) {
 						continue;
@@ -546,7 +525,6 @@ namespace DTVR::PhysicsUtils
 					}
 				}
 
-				// Ignore hits occluded behind closer geometry on center ray
 				if (frac > bestFraction) {
 					continue;
 				}
@@ -562,8 +540,6 @@ namespace DTVR::PhysicsUtils
 				cand.isActor = (actor != nullptr);
 
 				if (actor) {
-					// If we directly hit a bone node with a rigid body (e.g. PLANCK active ragdoll or already ragdolled/dead),
-					// use that EXACT bone! Otherwise find the closest bone on the skeleton to the exact ray hit point.
 					if (hitNode && hitBody && GetRigidBodyFromNode(hitNode) == hitBody) {
 						cand.node = hitNode;
 						cand.body = hitBody;
@@ -591,7 +567,6 @@ namespace DTVR::PhysicsUtils
 				result = cand;
 				bestFraction = frac;
 
-				// Center ray hit a valid grabbable target — return immediately!
 				if (rIdx == 0) {
 					return result;
 				}
@@ -599,6 +574,71 @@ namespace DTVR::PhysicsUtils
 		}
 
 		return result;
+	}
+
+	CrosshairHit CastCrosshairRay(
+		RE::bhkWorld*        a_world,
+		RE::PlayerCharacter* a_player,
+		const HandPose&      a_pose,
+		float                a_maxDist)
+	{
+		CrosshairHit hit{};
+		if (!a_world || !a_player || !a_pose.valid) {
+			return hit;
+		}
+
+		RE::CFilter playerFilter{};
+		a_player->GetCollisionFilterInfo(playerFilter);
+		const std::uint32_t playerGroup = playerFilter.GetSystemGroup();
+
+		const RE::NiPoint3 start = a_pose.origin + a_pose.forward * 14.0f;
+		const float        rayLen = std::max(50.0f, a_maxDist - 14.0f);
+		const RE::NiPoint3 end = start + a_pose.forward * rayLen;
+
+		RE::BSReadLockGuard lock(a_world->worldLock);
+
+		const std::array<RE::COL_LAYER, 2> layers = {
+			RE::COL_LAYER::kProjectile,
+			RE::COL_LAYER::kItemPick
+		};
+
+		float bestFrac = 2.0f;
+
+		for (const auto layer : layers) {
+			RE::bhkPickData pick{};
+			if (!RunSinglePick(a_world, a_player, start, end, layer, playerGroup, pick)) {
+				continue;
+			}
+
+			const float frac = pick.rayOutput.hitFraction;
+			if (frac >= bestFrac) {
+				continue;
+			}
+
+			const auto* collidable = pick.rayOutput.rootCollidable;
+			const auto  hitLayer = collidable->GetCollisionLayer();
+
+			bool grabbable = false;
+			if (IsGrabbableLayer(hitLayer)) {
+				if (auto* ref = RE::TESHavokUtilities::FindCollidableRef(*collidable);
+					ref && ref != a_player && !ref->IsDisabled() && !ref->IsDeleted()) {
+					if (auto* actor = ref->As<RE::Actor>()) {
+						grabbable = !actor->IsGhost();
+					} else {
+						auto* rb = GetRigidBodyFromCollidable(collidable);
+						grabbable = (rb && IsDynamicBody(rb));
+					}
+				}
+			}
+
+			bestFrac = frac;
+			hit.hitPosWorld = start + (end - start) * frac;
+			hit.distance = Length(hit.hitPosWorld - a_pose.origin);
+			hit.hitAnything = true;
+			hit.hitGrabbable = grabbable;
+		}
+
+		return hit;
 	}
 
 	bool TriggerInstantRagdoll(RE::Actor* a_actor, RE::PlayerCharacter* a_player, bool a_allowLargeCreatures, bool a_makeHostile)
@@ -615,7 +655,6 @@ namespace DTVR::PhysicsUtils
 			return false;
 		}
 
-		// Temporarily bypass kNoKnockdowns / kNotPushable on large creatures (Giants, Mammoths, Trolls, etc.)
 		RE::TESRace* race = a_actor->GetRace();
 		bool         clearedNoKnockdown = false;
 		bool         clearedNotPushable = false;
@@ -631,8 +670,6 @@ namespace DTVR::PhysicsUtils
 			}
 		}
 
-		// Zero-magnitude KnockExplosion triggers Skyrim's native ragdoll transition cleanly
-		// (and signals PLANCK active ragdoll to hand off cleanly to full ragdoll).
 		process->KnockExplosion(a_actor, a_player->GetPosition(), 0.0f);
 
 		if (race) {

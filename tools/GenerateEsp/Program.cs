@@ -22,12 +22,23 @@ var effectFormKey = new FormKey(modKey, 0x000800);
 var spellFormKey = new FormKey(modKey, 0x000801);
 var eitherHandFormKey = new FormKey(skyrimEsm, 0x00013F44);
 
+static ConditionFloat CreateNeverApplyCondition() => new()
+{
+    CompareOperator = CompareOperator.GreaterThan,
+    ComparisonValue = 100.0f,
+    Data = new GetRandomPercentConditionData
+    {
+        RunOnType = Condition.RunOnType.Subject,
+    },
+};
+
 var mgef = new MagicEffect(effectFormKey, SkyrimRelease.SkyrimSE)
 {
     EditorID = "DTVR_TelekinesisEffect",
     Name = "VR Telekinesis",
     Description = "Channel telekinetic force through this hand to grab, reel, slam, and throw NPCs, creatures, or objects.",
-    Flags = MagicEffect.Flag.NoHitEvent
+    Flags = MagicEffect.Flag.NoRecast
+        | MagicEffect.Flag.NoHitEvent
         | MagicEffect.Flag.NoHitEffect
         | MagicEffect.Flag.NoDuration
         | MagicEffect.Flag.NoMagnitude
@@ -45,6 +56,9 @@ var mgef = new MagicEffect(effectFormKey, SkyrimRelease.SkyrimSE)
     DualCastScale = 1.0f,
     CastingSoundLevel = SoundLevel.Normal,
 };
+// Prevents Skyrim's TargetActor concentration caster from instantiating/expiring ScriptEffect on held NPCs 90-180x/sec
+// while still allowing Skyrim VR to render the native 3D ranged spell aiming crosshair on both hands.
+mgef.Conditions.Add(CreateNeverApplyCondition());
 mod.MagicEffects.Add(mgef);
 
 var spell = new Spell(spellFormKey, SkyrimRelease.SkyrimSE)
@@ -62,7 +76,7 @@ var spell = new Spell(spellFormKey, SkyrimRelease.SkyrimSE)
     CastDuration = 0.0f,
     Range = 1800.0f,
 };
-spell.Effects.Add(new Effect
+var spellEffect = new Effect
 {
     BaseEffect = mgef.ToNullableLink<IMagicEffectGetter>(),
     Data = new EffectData
@@ -71,7 +85,9 @@ spell.Effects.Add(new Effect
         Area = 0,
         Duration = 0,
     },
-});
+};
+spellEffect.Conditions.Add(CreateNeverApplyCondition());
+spell.Effects.Add(spellEffect);
 mod.Spells.Add(spell);
 
 var writeParams = new BinaryWriteParameters
@@ -102,7 +118,11 @@ if (verifySpell.EquipmentType.FormKey != eitherHandFormKey)
 {
     throw new InvalidOperationException($"Unexpected EquipmentType FormKey: {verifySpell.EquipmentType.FormKey}");
 }
+if (verifyEffect.Conditions.Count != 1 || verifySpell.Effects.First().Conditions.Count != 1)
+{
+    throw new InvalidOperationException("Expected never-apply condition on both MGEF and SPEL effect.");
+}
 
 Console.WriteLine($"Successfully generated and verified {outputPath} ({new FileInfo(outputPath).Length} bytes)");
-Console.WriteLine($"  MGEF: {verifyEffect.EditorID} (0x{verifyEffect.FormKey.ID:X6})");
+Console.WriteLine($"  MGEF: {verifyEffect.EditorID} (0x{verifyEffect.FormKey.ID:X6}), Conditions={verifyEffect.Conditions.Count}");
 Console.WriteLine($"  SPEL: {verifySpell.EditorID} (0x{verifySpell.FormKey.ID:X6}) -> EitherHand ({verifySpell.EquipmentType.FormKey})");

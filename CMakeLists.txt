@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(DualTelekinesisVR VERSION 1.4.0 LANGUAGES CXX)
+project(DualTelekinesisVR VERSION 1.5.0 LANGUAGES CXX)
 
 # Build with CommonLibSSE-NG (all runtimes enabled so NG prebuilt library works; runtime guards for VR)
 option(ENABLE_SKYRIM_SE "Build against the Skyrim SE runtime" ON)

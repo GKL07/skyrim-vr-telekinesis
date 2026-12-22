@@ -10,6 +10,7 @@ namespace DTVR
 		bool  enableHaptics{ true };
 		bool  enableCrosshair{ true };
 		float crosshairScale{ 1.0f };
+		bool  enableHandLight{ false };
 		bool  debugLogging{ false };
 
 		// [Grab]
@@ -38,7 +39,7 @@ namespace DTVR
 		bool  enableWristPushPull{ true };
 		float wristDeadzoneDegrees{ 20.0f };
 		float wristMaxTwistDegrees{ 85.0f };
-		float wristPullPushSpeed{ 620.0f };
+		float wristPullPushSpeed{ 900.0f };
 		float wristResponseCurve{ 2.0f };
 		bool  invertWristDirection{ false };
 

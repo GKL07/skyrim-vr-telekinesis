@@ -64,6 +64,7 @@ namespace DTVR
 			RE::FormID          targetFormID{ 0 };
 			bool                isActor{ false };
 			RE::BSFixedString   boneName{};
+			RE::NiAVObject*     cached3DRoot{ nullptr };
 			RE::hkpRigidBody*   lastKnownBody{ nullptr };
 			RE::NiPoint3        lastVel{};
 			bool                hasLastVel{ false };
@@ -82,12 +83,25 @@ namespace DTVR
 			int                 hapticHand{ -1 };  // -1 none, 0 left, 1 right
 		};
 
-		void UpdateHand(
+		struct PreparedHand
+		{
+			bool              ready{ false };
+			bool              isCasting{ false };
+			RE::Actor*        actor{ nullptr };
+			RE::hkpRigidBody* body{ nullptr };
+			RE::hkpRigidBody* otherHeldBody{ nullptr };
+		};
+
+		PreparedHand PrepareHand(
 			HandSlot&            a_slot,
 			RE::PlayerCharacter* a_player,
 			RE::bhkWorld*        a_world,
-			float                a_dt,
-			std::vector<PendingImpact>& a_outImpacts);
+			float                a_dt);
+
+		void DriveHandPhysicsLocked(
+			HandSlot&            a_slot,
+			const PreparedHand&  a_prep,
+			float                a_dt);
 
 		void TryBeginGrab(
 			HandSlot&            a_slot,
@@ -103,11 +117,8 @@ namespace DTVR
 
 		void UpdateWristDistance(HandSlot& a_slot, const HandPose& a_pose, float a_dt);
 
-		void UpdateThrownTargets(
-			RE::PlayerCharacter*        a_player,
-			RE::bhkWorld*               a_world,
-			float                       a_dt,
-			std::vector<PendingImpact>& a_outImpacts);
+		void PrepareThrownTargets(float a_dt);
+		void PollThrownTargetsLocked(float a_dt);
 
 		void ProcessPendingImpacts(
 			RE::PlayerCharacter*              a_player,
@@ -122,9 +133,18 @@ namespace DTVR
 
 		std::array<HandSlot, 2>                _hands{ HandSlot{ true }, HandSlot{ false } };
 		std::vector<ThrownTarget>              _thrownTargets;
+		std::vector<PendingImpact>             _pendingImpacts;
 		std::unordered_map<RE::FormID, int>    _actorGravityHoldCount;
 		std::unordered_map<RE::FormID, float>  _impactCooldowns;
 		float                                  _elapsedTime{ 0.0f };
 		bool                                   _checkedAutoSpell{ false };
+
+		// Lightweight frame-time profiler (microseconds)
+		float         _lastSpikeLogTime{ -10.0f };
+		float         _lastPerfLogTime{ 0.0f };
+		std::uint64_t _perfSamples{ 0 };
+		std::uint64_t _perfTotalUs{ 0 };
+		std::uint64_t _perfLockUs{ 0 };
+		std::uint64_t _perfMaxUs{ 0 };
 	};
 }

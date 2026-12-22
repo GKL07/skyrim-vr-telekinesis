@@ -35,7 +35,10 @@ namespace DTVR
 			}
 		}
 
-		// Copy authentic Alteration Telekinesis hand art, light, sounds, and menu model from Skyrim.esm
+		const auto& cfg = Settings::Get();
+
+		// Copy authentic Alteration Telekinesis hand art, sounds, and menu model from Skyrim.esm
+		// Dynamic point light is optional (default off) to avoid GPU light overhead under Community Shaders / ENB Light
 		if (auto* vanillaTk = RE::TESForm::LookupByID<RE::SpellItem>(kVanillaTelekinesisSpellID)) {
 			if (vanillaTk->menuDispObject && !_spell->menuDispObject) {
 				_spell->menuDispObject = vanillaTk->menuDispObject;
@@ -45,9 +48,7 @@ namespace DTVR
 				if (srcEffect->data.castingArt && !_effect->data.castingArt) {
 					_effect->data.castingArt = srcEffect->data.castingArt;
 				}
-				if (srcEffect->data.light && !_effect->data.light) {
-					_effect->data.light = srcEffect->data.light;
-				}
+				_effect->data.light = cfg.enableHandLight ? srcEffect->data.light : nullptr;
 				if (_effect->effectSounds.empty() && !srcEffect->effectSounds.empty()) {
 					for (const auto& snd : srcEffect->effectSounds) {
 						_effect->effectSounds.push_back(snd);
@@ -64,7 +65,6 @@ namespace DTVR
 		}
 
 		// Apply configured Magicka cost per second (default 1.0/sec, free in God Mode)
-		const auto& cfg = Settings::Get();
 		const float desiredCost = std::max(0.0f, cfg.magickaCostPerSecond);
 		const float floorCost = std::floor(desiredCost);
 		_extraFractionalCost = std::max(0.0f, desiredCost - floorCost);
@@ -83,6 +83,7 @@ namespace DTVR
 
 		_effect->data.castingType = RE::MagicSystem::CastingType::kConcentration;
 		_effect->data.delivery = desiredDelivery;
+		_effect->data.flags.set(RE::EffectSetting::EffectSettingData::Flag::kNoRecast);
 		_effect->data.flags.set(RE::EffectSetting::EffectSettingData::Flag::kNoHitEvent);
 		_effect->data.flags.set(RE::EffectSetting::EffectSettingData::Flag::kNoHitEffect);
 		_effect->data.baseCost = desiredCost;

@@ -91,6 +91,8 @@ namespace DTVR
 				enableCrosshair = ParseBool(val, enableCrosshair);
 			} else if (key == "fcrosshairscale") {
 				crosshairScale = std::clamp(ParseFloat(val, crosshairScale), 0.2f, 4.0f);
+			} else if (key == "benablehandlight") {
+				enableHandLight = ParseBool(val, enableHandLight);
 			} else if (key == "bdebuglogging") {
 				debugLogging = ParseBool(val, debugLogging);
 			}
@@ -178,7 +180,7 @@ namespace DTVR
 		}
 
 		SKSE::log::info(
-			"Loaded config: AutoAdd={}, Magicka/s={:.2f}, Crosshair={}, WeightDelay={:.2f}s, PalmSpeed={:.0f}, Grace={:.2f}s",
-			autoAddSpell, magickaCostPerSecond, enableCrosshair, weightDelaySeconds, wristPullPushSpeed, grabDamageGraceSeconds);
+			"Loaded config: AutoAdd={}, Magicka/s={:.2f}, Crosshair={}, HandLight={}, WeightDelay={:.2f}s, PalmSpeed={:.0f}, Grace={:.2f}s",
+			autoAddSpell, magickaCostPerSecond, enableCrosshair, enableHandLight, weightDelaySeconds, wristPullPushSpeed, grabDamageGraceSeconds);
 	}
 }

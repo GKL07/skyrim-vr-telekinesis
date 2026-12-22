@@ -27,14 +27,6 @@ namespace DTVR
 		bool               valid{ false };
 	};
 
-	struct CrosshairHit
-	{
-		RE::NiPoint3 hitPosWorld{};
-		float        distance{ 0.0f };
-		bool         hitAnything{ false };
-		bool         hitGrabbable{ false };
-	};
-
 	namespace PhysicsUtils
 	{
 		// Scale conversion between Skyrim world units and Havok meters
@@ -89,14 +81,6 @@ namespace DTVR
 			const HandPose&      a_pose,
 			float                a_maxDist,
 			float                a_coneRadius);
-
-		// Fast raycast for positioning the 3D VR aiming crosshair
-		// Caller must NOT hold worldLock.
-		[[nodiscard]] CrosshairHit CastCrosshairRay(
-			RE::bhkWorld*        a_world,
-			RE::PlayerCharacter* a_player,
-			const HandPose&      a_pose,
-			float                a_maxDist);
 
 		// Trigger instant ragdoll on any living actor (including giants/large creatures when enabled)
 		// Caller must NOT hold worldLock.

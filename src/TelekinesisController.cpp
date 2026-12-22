@@ -31,34 +31,6 @@ namespace DTVR
 			const auto st = caster->state.get();
 			return st == RE::MagicCaster::State::kCasting || st == RE::MagicCaster::State::kCharging;
 		}
-
-		bool IsHandEquippedWithOurSpell(RE::PlayerCharacter* a_player, bool a_isLeft)
-		{
-			if (!a_player) {
-				return false;
-			}
-			auto* equipped = a_player->GetEquippedObject(a_isLeft);
-			if (!equipped) {
-				return false;
-			}
-			auto* spell = equipped->As<RE::SpellItem>();
-			return spell && SpellManager::Get().IsOurSpell(spell);
-		}
-
-		void SetSubtreeCulled(RE::NiAVObject* a_obj, bool a_cull)
-		{
-			if (!a_obj) {
-				return;
-			}
-			a_obj->SetAppCulled(a_cull);
-			if (auto* node = a_obj->AsNode()) {
-				for (auto& child : node->GetChildren()) {
-					if (child) {
-						SetSubtreeCulled(child.get(), a_cull);
-					}
-				}
-			}
-		}
 	}
 
 	void TelekinesisController::HandSlot::Clear()
@@ -110,7 +82,6 @@ namespace DTVR
 			}
 		}
 
-		_droveCrosshair = { false, false };
 		_thrownTargets.clear();
 		_actorGravityHoldCount.clear();
 		_impactCooldowns.clear();
@@ -155,7 +126,6 @@ namespace DTVR
 					slot.Clear();
 				}
 			}
-			_droveCrosshair = { false, false };
 			_thrownTargets.clear();
 			return;
 		}
@@ -171,9 +141,6 @@ namespace DTVR
 		if (!pendingImpacts.empty()) {
 			ProcessPendingImpacts(a_player, pendingImpacts);
 		}
-
-		// Update dual-hand 3D VR aiming crosshairs
-		UpdateCrosshairs(a_player, world);
 	}
 
 	void TelekinesisController::UpdateHand(
@@ -736,91 +703,6 @@ namespace DTVR
 					}
 				}
 			}
-		}
-	}
-
-	void TelekinesisController::UpdateCrosshairs(RE::PlayerCharacter* a_player, RE::bhkWorld* a_world)
-	{
-		if (!a_player || !a_world) {
-			return;
-		}
-
-		auto* vrNodes = a_player->GetVRNodeData();
-		if (!vrNodes) {
-			return;
-		}
-
-		const auto& cfg = Settings::Get();
-		const bool  weaponDrawn = a_player->AsActorState()->IsWeaponDrawn();
-		const bool  leftHandedMode = PhysicsUtils::IsLeftHandedVRMode();
-
-		const RE::NiPoint3 hmdPos = vrNodes->HmdNode ? vrNodes->HmdNode->world.translate : a_player->GetPosition();
-
-		for (int i = 0; i < 2; ++i) {
-			const bool isLeft = (i == 0);
-			const bool isPrimary = (isLeft == leftHandedMode);
-			auto*      crosshairNode = isPrimary ? vrNodes->CrosshairParent.get() : vrNodes->CrosshairSecondaryParent.get();
-			if (!crosshairNode) {
-				_droveCrosshair[i] = false;
-				continue;
-			}
-
-			const bool hasOurSpell = IsHandEquippedWithOurSpell(a_player, isLeft);
-			if (!hasOurSpell) {
-				// Let Skyrim VR manage this hand's native crosshair without interference
-				_droveCrosshair[i] = false;
-				continue;
-			}
-
-			const bool shouldShow = cfg.enableCrosshair && weaponDrawn && !_hands[i].active;
-			if (!shouldShow) {
-				SetSubtreeCulled(crosshairNode, true);
-				_droveCrosshair[i] = false;
-				continue;
-			}
-
-			const HandPose pose = PhysicsUtils::GetHandAimPose(a_player, isLeft);
-			if (!pose.valid) {
-				SetSubtreeCulled(crosshairNode, true);
-				_droveCrosshair[i] = false;
-				continue;
-			}
-
-			const CrosshairHit hit = PhysicsUtils::CastCrosshairRay(a_world, a_player, pose, cfg.maxGrabDistance);
-
-			RE::NiPoint3 targetWorldPos{};
-			if (hit.hitAnything) {
-				// Pull slightly back toward the hand to prevent Z-fighting / clipping into walls or NPCs
-				const float pullBack = std::min(6.0f, hit.distance * 0.10f);
-				targetWorldPos = hit.hitPosWorld - pose.forward * pullBack;
-			} else {
-				const float fallbackDist = std::min(750.0f, cfg.maxGrabDistance);
-				targetWorldPos = pose.origin + pose.forward * fallbackDist;
-			}
-
-			// Maintain comfortable constant angular size in VR and pulse slightly larger over grabbable targets
-			const float distToHmd = std::max(30.0f, PhysicsUtils::Length(targetWorldPos - hmdPos));
-			const float targetPulse = hit.hitGrabbable ? 1.28f : 1.0f;
-			const float desiredWorldScale =
-				std::clamp(distToHmd / 220.0f, 0.35f, 3.5f) *
-				std::max(0.1f, cfg.crosshairScale) *
-				targetPulse;
-
-			if (auto* parent = crosshairNode->parent) {
-				const auto& pw = parent->world;
-				const float invScale = (std::abs(pw.scale) > 1e-4f) ? (1.0f / pw.scale) : 1.0f;
-				crosshairNode->local.translate = pw.rotate.Transpose() * ((targetWorldPos - pw.translate) * invScale);
-				crosshairNode->local.scale = desiredWorldScale * invScale;
-			} else {
-				crosshairNode->local.translate = targetWorldPos;
-				crosshairNode->local.scale = desiredWorldScale;
-			}
-
-			SetSubtreeCulled(crosshairNode, false);
-
-			RE::NiUpdateData ud{ 0.0f, RE::NiUpdateData::Flag::kNone };
-			crosshairNode->Update(ud);
-			_droveCrosshair[i] = true;
 		}
 	}
 

@@ -53,30 +53,48 @@ namespace DTVR
 						_effect->effectSounds.push_back(snd);
 					}
 				}
+				SKSE::log::info(
+					"Vanilla Telekinesis (0x0001A4CC): spellDelivery={}, mgefDelivery={}, archetype={}, hasProj={}, range={:.1f}",
+					static_cast<int>(vanillaTk->data.delivery),
+					static_cast<int>(srcEffect->data.delivery),
+					static_cast<int>(srcEffect->data.archetype),
+					srcEffect->data.projectileBase != nullptr,
+					vanillaTk->data.range);
 			}
 		}
 
 		// Apply configured Magicka cost per second (default 1.0/sec, free in God Mode)
-		const float desiredCost = std::max(0.0f, Settings::Get().magickaCostPerSecond);
+		const auto& cfg = Settings::Get();
+		const float desiredCost = std::max(0.0f, cfg.magickaCostPerSecond);
 		const float floorCost = std::floor(desiredCost);
 		_extraFractionalCost = std::max(0.0f, desiredCost - floorCost);
+
+		// TargetActor enables Skyrim VR's native 3D magic crosshair for both hands with zero projectiles or extra hooks.
+		const auto desiredDelivery = cfg.enableCrosshair ? RE::MagicSystem::Delivery::kTargetActor : RE::MagicSystem::Delivery::kSelf;
 
 		_spell->data.flags.set(RE::SpellItem::SpellFlag::kCostOverride);
 		_spell->data.flags.set(RE::SpellItem::SpellFlag::kNoDualCastMods);
 		_spell->data.costOverride = static_cast<std::int32_t>(floorCost);
 		_spell->data.chargeTime = 0.0f;
 		_spell->data.castingType = RE::MagicSystem::CastingType::kConcentration;
-		_spell->data.delivery = RE::MagicSystem::Delivery::kSelf;
+		_spell->data.delivery = desiredDelivery;
+		_spell->data.range = cfg.enableCrosshair ? cfg.maxGrabDistance : 0.0f;
 		_spell->data.castingPerk = nullptr;
 
+		_effect->data.castingType = RE::MagicSystem::CastingType::kConcentration;
+		_effect->data.delivery = desiredDelivery;
+		_effect->data.flags.set(RE::EffectSetting::EffectSettingData::Flag::kNoHitEvent);
+		_effect->data.flags.set(RE::EffectSetting::EffectSettingData::Flag::kNoHitEffect);
 		_effect->data.baseCost = desiredCost;
 		_effect->data.dualCastScale = 1.0f;
 		_effect->data.dualCastData = nullptr;
 
 		SKSE::log::info(
-			"Initialized '{}' (FormID {:08X}), Magicka/s = {:.2f} (engine costOverride={}, extra={:.2f}).",
+			"Initialized '{}' (FormID {:08X}), delivery={}, range={:.0f}, Magicka/s={:.2f} (costOverride={}, extra={:.2f}).",
 			_spell->GetFullName(),
 			_spell->GetFormID(),
+			static_cast<int>(desiredDelivery),
+			_spell->data.range,
 			desiredCost,
 			_spell->data.costOverride,
 			_extraFractionalCost);

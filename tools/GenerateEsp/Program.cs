@@ -28,6 +28,7 @@ var mgef = new MagicEffect(effectFormKey, SkyrimRelease.SkyrimSE)
     Name = "VR Telekinesis",
     Description = "Channel telekinetic force through this hand to grab, reel, slam, and throw NPCs, creatures, or objects.",
     Flags = MagicEffect.Flag.NoHitEvent
+        | MagicEffect.Flag.NoHitEffect
         | MagicEffect.Flag.NoDuration
         | MagicEffect.Flag.NoMagnitude
         | MagicEffect.Flag.NoArea
@@ -36,7 +37,7 @@ var mgef = new MagicEffect(effectFormKey, SkyrimRelease.SkyrimSE)
     MagicSkill = ActorValue.Alteration,
     ResistValue = ActorValue.None,
     CastType = CastType.Concentration,
-    TargetType = TargetType.Self,
+    TargetType = TargetType.TargetActor,
     Archetype = new MagicEffectArchetype
     {
         Type = MagicEffectArchetype.TypeEnum.Script,
@@ -50,16 +51,16 @@ var spell = new Spell(spellFormKey, SkyrimRelease.SkyrimSE)
 {
     EditorID = "DTVR_TelekinesisSpell",
     Name = "Telekinesis (VR)",
-    Description = "Hold Trigger to grab any NPC, creature, or physics object at the exact spot you aim at. Can be equipped in one or both hands independently. Twist your wrist palm-up to pull closer or palm-down to push farther; release while swinging to throw.",
+    Description = "Hold Trigger to grab any NPC, creature, or physics object at the exact spot you aim at. Can be equipped in one or both hands independently. Tilt palm up to pull closer or palm down to push farther; release while swinging to throw.",
     EquipmentType = eitherHandFormKey.ToNullableLink<IEquipTypeGetter>(),
     BaseCost = 1,
     Flags = SpellDataFlag.ManualCostCalc | SpellDataFlag.NoDualCastModification,
     Type = SpellType.Spell,
     ChargeTime = 0.0f,
     CastType = CastType.Concentration,
-    TargetType = TargetType.Self,
+    TargetType = TargetType.TargetActor,
     CastDuration = 0.0f,
-    Range = 0.0f,
+    Range = 1800.0f,
 };
 spell.Effects.Add(new Effect
 {

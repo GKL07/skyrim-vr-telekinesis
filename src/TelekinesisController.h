@@ -108,8 +108,6 @@ namespace DTVR
 			RE::PlayerCharacter*              a_player,
 			const std::vector<PendingImpact>& a_impacts);
 
-		void UpdateCrosshairs(RE::PlayerCharacter* a_player, RE::bhkWorld* a_world);
-
 		void IncrementActorGravityHold(RE::FormID a_actorFormID);
 		void DecrementActorGravityHold(RE::Actor* a_actor, RE::bhkWorld* a_world);
 		void RestoreActorGravity(RE::Actor* a_actor, RE::bhkWorld* a_world);
@@ -118,7 +116,6 @@ namespace DTVR
 		void RecordImpactTime(RE::FormID a_formID);
 
 		std::array<HandSlot, 2>                _hands{ HandSlot{ true }, HandSlot{ false } };
-		std::array<bool, 2>                    _droveCrosshair{ false, false };
 		std::vector<ThrownTarget>              _thrownTargets;
 		std::unordered_map<RE::FormID, int>    _actorGravityHoldCount;
 		std::unordered_map<RE::FormID, float>  _impactCooldowns;

@@ -20,7 +20,7 @@ A native C++ **SKSEVR** dual-handed VR telekinesis mod for **Skyrim VR (1.4.15)*
 
 You do **not** need to install Visual Studio, CMake, Creation Kit, or any build tools on your PC. Each version is archived as its own permanent download on [**Releases**](../../releases) so you can roll back anytime.
 
-1. Open the [**Releases**](../../releases) page and download the versioned `.zip` (for example, **`DualTelekinesisVR-BETA-v1.5-MO2.zip`**).
+1. Open the [**Releases**](../../releases) page and download the versioned `.zip` (for example, **`DualTelekinesisVR-BETA-v1.6-MO2.zip`**).
 2. In **Mod Organizer 2**, install the `.zip` using **Install a new mod from an archive** (or drag it into MO2's Downloads tab).
 3. Enable the new version in MO2's left pane (if updating from an older version, simply uncheck or remove the old version in MO2) and confirm **`DualTelekinesisVR.esp`** is enabled in the Plugins pane.
 4. Launch Skyrim VR via **SKSEVR**. Equip **`Telekinesis (VR)`** from your Alteration spells in one or both hands!

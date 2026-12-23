@@ -73,6 +73,8 @@ namespace DTVR
 		const auto desiredDelivery = cfg.enableCrosshair ? RE::MagicSystem::Delivery::kTargetActor : RE::MagicSystem::Delivery::kSelf;
 
 		_spell->data.flags.set(RE::SpellItem::SpellFlag::kCostOverride);
+		_spell->data.flags.set(RE::SpellItem::SpellFlag::kIgnoreResistance);
+		_spell->data.flags.set(RE::SpellItem::SpellFlag::kNoAbsorb);
 		_spell->data.flags.set(RE::SpellItem::SpellFlag::kNoDualCastMods);
 		_spell->data.costOverride = static_cast<std::int32_t>(floorCost);
 		_spell->data.chargeTime = 0.0f;
@@ -81,11 +83,19 @@ namespace DTVR
 		_spell->data.range = cfg.enableCrosshair ? cfg.maxGrabDistance : 0.0f;
 		_spell->data.castingPerk = nullptr;
 
+		if (!_spell->effects.empty() && _spell->effects[0]) {
+			_spell->effects[0]->effectItem.duration = 1;
+		}
+
 		_effect->data.castingType = RE::MagicSystem::CastingType::kConcentration;
 		_effect->data.delivery = desiredDelivery;
-		_effect->data.flags.set(RE::EffectSetting::EffectSettingData::Flag::kNoRecast);
+		_effect->data.flags.reset(RE::EffectSetting::EffectSettingData::Flag::kNoRecast);
+		_effect->data.flags.reset(RE::EffectSetting::EffectSettingData::Flag::kNoDuration);
+		_effect->data.flags.reset(RE::EffectSetting::EffectSettingData::Flag::kHostile);
 		_effect->data.flags.set(RE::EffectSetting::EffectSettingData::Flag::kNoHitEvent);
 		_effect->data.flags.set(RE::EffectSetting::EffectSettingData::Flag::kNoHitEffect);
+		_effect->data.flags.set(RE::EffectSetting::EffectSettingData::Flag::kPainless);
+		_effect->data.flags.set(RE::EffectSetting::EffectSettingData::Flag::kHideInUI);
 		_effect->data.baseCost = desiredCost;
 		_effect->data.dualCastScale = 1.0f;
 		_effect->data.dualCastData = nullptr;

@@ -29,12 +29,14 @@ namespace DTVR
 			RE::ObjectRefHandle targetHandle{};
 			RE::FormID          targetFormID{ 0 };
 			bool                isActor{ false };
-			RE::BSFixedString   boneName{};
-			RE::hkpRigidBody*   lastKnownBody{ nullptr };
-			RE::NiAVObject*     cached3DRoot{ nullptr };
-			std::vector<RE::hkpRigidBody*> cachedActorBodies;
-			float               cachedTotalMass{ 0.0f };
-			RE::NiPoint3        localHitOffsetHavok{};
+			RE::BSFixedString                       boneName{};
+			RE::hkRefPtr<RE::hkpRigidBody>          lastKnownBody{};
+			RE::NiAVObject*                         cached3DRoot{ nullptr };
+			std::vector<RE::hkRefPtr<RE::hkpRigidBody>> cachedActorBodies;
+			float                                   cachedTotalMass{ 0.0f };
+			bool                                    wasActorDead{ false };
+			float                                   bodyRefreshTimer{ 0.0f };
+			RE::NiPoint3                            localHitOffsetHavok{};
 
 			float        holdDistance{ 200.0f };
 			RE::NiPoint3 laggedTargetPos{};
@@ -60,15 +62,15 @@ namespace DTVR
 
 		struct ThrownTarget
 		{
-			RE::ObjectRefHandle targetHandle{};
-			RE::FormID          targetFormID{ 0 };
-			bool                isActor{ false };
-			RE::BSFixedString   boneName{};
-			RE::NiAVObject*     cached3DRoot{ nullptr };
-			RE::hkpRigidBody*   lastKnownBody{ nullptr };
-			RE::NiPoint3        lastVel{};
-			bool                hasLastVel{ false };
-			float               remainingTime{ 0.0f };
+			RE::ObjectRefHandle            targetHandle{};
+			RE::FormID                     targetFormID{ 0 };
+			bool                           isActor{ false };
+			RE::BSFixedString              boneName{};
+			RE::NiAVObject*                cached3DRoot{ nullptr };
+			RE::hkRefPtr<RE::hkpRigidBody> lastKnownBody{};
+			RE::NiPoint3                   lastVel{};
+			bool                           hasLastVel{ false };
+			float                          remainingTime{ 0.0f };
 		};
 
 		struct PendingImpact
@@ -85,11 +87,11 @@ namespace DTVR
 
 		struct PreparedHand
 		{
-			bool              ready{ false };
-			bool              isCasting{ false };
-			RE::Actor*        actor{ nullptr };
-			RE::hkpRigidBody* body{ nullptr };
-			RE::hkpRigidBody* otherHeldBody{ nullptr };
+			bool                           ready{ false };
+			bool                           isCasting{ false };
+			RE::Actor*                     actor{ nullptr };
+			RE::hkRefPtr<RE::hkpRigidBody> body{};
+			RE::hkRefPtr<RE::hkpRigidBody> otherHeldBody{};
 		};
 
 		PreparedHand PrepareHand(
@@ -99,9 +101,10 @@ namespace DTVR
 			float                a_dt);
 
 		void DriveHandPhysicsLocked(
-			HandSlot&            a_slot,
-			const PreparedHand&  a_prep,
-			float                a_dt);
+			HandSlot&           a_slot,
+			const PreparedHand& a_prep,
+			RE::bhkWorld*       a_world,
+			float               a_dt);
 
 		void TryBeginGrab(
 			HandSlot&            a_slot,
@@ -118,7 +121,7 @@ namespace DTVR
 		void UpdateWristDistance(HandSlot& a_slot, const HandPose& a_pose, float a_dt);
 
 		void PrepareThrownTargets(float a_dt);
-		void PollThrownTargetsLocked(float a_dt);
+		void PollThrownTargetsLocked(RE::bhkWorld* a_world, float a_dt);
 
 		void ProcessPendingImpacts(
 			RE::PlayerCharacter*              a_player,

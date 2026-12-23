@@ -301,6 +301,18 @@ namespace DTVR::PhysicsUtils
 		return a_body->motion.GetMass() > 0.0001f;
 	}
 
+	bool IsBodyValidInWorld(const RE::hkpRigidBody* a_body, RE::bhkWorld* a_world)
+	{
+		if (!a_body || !a_world) {
+			return false;
+		}
+		auto* hkWorld = a_world->GetWorld1();
+		if (!hkWorld || a_body->world != hkWorld || !a_body->simulationIsland) {
+			return false;
+		}
+		return IsDynamicBody(a_body);
+	}
+
 	void CollectRigidBodies(RE::NiAVObject* a_root, std::vector<RE::hkpRigidBody*>& a_outBodies)
 	{
 		if (!a_root) {
@@ -331,6 +343,21 @@ namespace DTVR::PhysicsUtils
 					}
 				}
 			}
+		}
+	}
+
+	void CollectRigidBodiesRef(RE::NiAVObject* a_root, std::vector<RE::hkRefPtr<RE::hkpRigidBody>>& a_outBodies)
+	{
+		if (!a_root) {
+			return;
+		}
+
+		std::vector<RE::hkpRigidBody*> raw;
+		raw.reserve(32);
+		CollectRigidBodies(a_root, raw);
+		a_outBodies.reserve(a_outBodies.size() + raw.size());
+		for (auto* rb : raw) {
+			a_outBodies.emplace_back(rb);
 		}
 	}
 
@@ -533,7 +560,7 @@ namespace DTVR::PhysicsUtils
 				auto* hitBody = GetRigidBodyFromCollidable(collidable);
 
 				if (!actor) {
-					if (!hitBody || !IsDynamicBody(hitBody)) {
+					if (!IsBodyValidInWorld(hitBody, a_world)) {
 						continue;
 					}
 				} else {

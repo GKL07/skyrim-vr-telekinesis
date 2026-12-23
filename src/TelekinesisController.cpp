@@ -41,10 +41,12 @@ namespace DTVR
 		targetFormID = 0;
 		isActor = false;
 		boneName = RE::BSFixedString{};
-		lastKnownBody = nullptr;
+		lastKnownBody.reset();
 		cached3DRoot = nullptr;
 		cachedActorBodies.clear();
 		cachedTotalMass = 0.0f;
+		wasActorDead = false;
+		bodyRefreshTimer = 0.0f;
 		localHitOffsetHavok = RE::NiPoint3{};
 		holdDistance = 200.0f;
 		laggedTargetPos = RE::NiPoint3{};
@@ -127,6 +129,22 @@ namespace DTVR
 			return;
 		}
 
+		// In God Mode (tgm), prevent our spell (or combat overhauls like Blade & Blunt) from draining Stamina or Magicka while casting
+		if ((leftCasting || rightCasting) && RE::PlayerCharacter::IsGodMode()) {
+			if (auto* avOwner = a_player->AsActorValueOwner()) {
+				const float maxStam = avOwner->GetPermanentActorValue(RE::ActorValue::kStamina);
+				const float curStam = avOwner->GetActorValue(RE::ActorValue::kStamina);
+				if (curStam < maxStam) {
+					avOwner->ModActorValue(RE::ACTOR_VALUE_MODIFIER::kDamage, RE::ActorValue::kStamina, maxStam - curStam);
+				}
+				const float maxMag = avOwner->GetPermanentActorValue(RE::ActorValue::kMagicka);
+				const float curMag = avOwner->GetActorValue(RE::ActorValue::kMagicka);
+				if (curMag < maxMag) {
+					avOwner->ModActorValue(RE::ACTOR_VALUE_MODIFIER::kDamage, RE::ActorValue::kMagicka, maxMag - curMag);
+				}
+			}
+		}
+
 		const auto  tStart = std::chrono::steady_clock::now();
 		const float dt = std::clamp(a_delta, 0.001f, 0.05f);
 		_elapsedTime += dt;
@@ -156,7 +174,7 @@ namespace DTVR
 
 		_pendingImpacts.clear();
 
-		// Phase 1 (OUTSIDE worldLock): casting checks, Magicka drain, grab probes, ragdoll keep-down, body caching
+		// Phase 1 (OUTSIDE worldLock): casting checks, Magicka drain, grab probes, ragdoll keep-down, ref-counted body caching
 		const PreparedHand prepL = PrepareHand(_hands[0], a_player, world, dt);
 		const PreparedHand prepR = PrepareHand(_hands[1], a_player, world, dt);
 		PrepareThrownTargets(dt);
@@ -167,20 +185,20 @@ namespace DTVR
 			const auto           tLock = std::chrono::steady_clock::now();
 			RE::BSWriteLockGuard lock(world->worldLock);
 			if (prepL.ready) {
-				DriveHandPhysicsLocked(_hands[0], prepL, dt);
+				DriveHandPhysicsLocked(_hands[0], prepL, world, dt);
 			}
 			if (prepR.ready) {
-				DriveHandPhysicsLocked(_hands[1], prepR, dt);
+				DriveHandPhysicsLocked(_hands[1], prepR, world, dt);
 			}
 			if (!_thrownTargets.empty()) {
-				PollThrownTargetsLocked(dt);
+				PollThrownTargetsLocked(world, dt);
 			}
 			lockUs = static_cast<std::uint64_t>(
 				std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - tLock).count());
 		} else if (!_thrownTargets.empty()) {
 			const auto          tLock = std::chrono::steady_clock::now();
 			RE::BSReadLockGuard lock(world->worldLock);
-			PollThrownTargetsLocked(dt);
+			PollThrownTargetsLocked(world, dt);
 			lockUs = static_cast<std::uint64_t>(
 				std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - tLock).count());
 		}
@@ -337,63 +355,75 @@ namespace DTVR
 		a_slot.laggedTargetPos = prevLagged + (rawTargetPos - prevLagged) * alpha;
 		a_slot.laggedTargetVel = (a_slot.laggedTargetPos - prevLagged) * (1.0f / a_dt);
 
-		// Cache resolved rigid body and actor ragdoll bone list per 3D root to avoid per-frame skeleton traversals
+		// Cache ref-counted rigid bodies per 3D root, refreshing on root/death/world change or every 0.25s
+		// so DismemberingFramework, PLANCK, or equipment drops never leave detached bodies in the cache
+		a_slot.bodyRefreshTimer -= a_dt;
 		auto*      curRoot = ref->Get3D();
+		auto*      hkWorld = a_world ? a_world->GetWorld1() : nullptr;
+		const bool actorDeadNow = actor ? actor->IsDead() : false;
+		const bool bodyDetached = !a_slot.lastKnownBody || (hkWorld && a_slot.lastKnownBody->world != hkWorld);
 		const bool needsBodyRefresh =
 			(curRoot != a_slot.cached3DRoot) ||
-			!a_slot.lastKnownBody ||
-			(actor && a_slot.cachedActorBodies.empty());
+			bodyDetached ||
+			(actor && (a_slot.cachedActorBodies.empty() || actorDeadNow != a_slot.wasActorDead || a_slot.bodyRefreshTimer <= 0.0f));
 
 		if (needsBodyRefresh) {
 			a_slot.cached3DRoot = curRoot;
-			a_slot.lastKnownBody = PhysicsUtils::ResolveTargetBody(ref, a_slot.boneName, a_slot.lastKnownBody);
+			a_slot.wasActorDead = actorDeadNow;
+			a_slot.bodyRefreshTimer = 0.25f;
+			a_slot.lastKnownBody = RE::hkRefPtr<RE::hkpRigidBody>(
+				PhysicsUtils::ResolveTargetBody(ref, a_slot.boneName, a_slot.lastKnownBody.get()));
 			a_slot.cachedActorBodies.clear();
 			a_slot.cachedTotalMass = 0.0f;
 			if (actor && curRoot) {
 				a_slot.cachedActorBodies.reserve(32);
-				PhysicsUtils::CollectRigidBodies(curRoot, a_slot.cachedActorBodies);
+				PhysicsUtils::CollectRigidBodiesRef(curRoot, a_slot.cachedActorBodies);
 			}
 		}
 
-		RE::hkpRigidBody* body = a_slot.lastKnownBody;
-		if (!body) {
+		if (!a_slot.lastKnownBody) {
 			a_slot.wasCasting = isCasting;
 			return prep;
 		}
 
 		// Avoid overwriting the other hand's directly held bone if both hands grab the same actor
-		const HandSlot&   otherSlot = _hands[a_slot.isLeft ? 1 : 0];
-		RE::hkpRigidBody* otherHeldBody =
-			(otherSlot.active && otherSlot.targetFormID == a_slot.targetFormID) ? otherSlot.lastKnownBody : nullptr;
+		const HandSlot& otherSlot = _hands[a_slot.isLeft ? 1 : 0];
+		if (otherSlot.active && otherSlot.targetFormID == a_slot.targetFormID) {
+			prep.otherHeldBody = otherSlot.lastKnownBody;
+		}
 
 		prep.ready = true;
 		prep.actor = actor;
-		prep.body = body;
-		prep.otherHeldBody = otherHeldBody;
+		prep.body = a_slot.lastKnownBody;
 		return prep;
 	}
 
 	void TelekinesisController::DriveHandPhysicsLocked(
 		HandSlot&           a_slot,
 		const PreparedHand& a_prep,
+		RE::bhkWorld*       a_world,
 		float               a_dt)
 	{
 		const auto&       cfg = Settings::Get();
 		auto*             actor = a_prep.actor;
-		RE::hkpRigidBody* body = a_prep.body;
-		RE::hkpRigidBody* otherHeldBody = a_prep.otherHeldBody;
+		RE::hkpRigidBody* body = a_prep.body.get();
+		RE::hkpRigidBody* otherHeldBody = a_prep.otherHeldBody.get();
+		bool              sawDetachedBody = false;
 
-		// Cancel most gravity across all bones of a held actor's ragdoll so any bone can lift even a Giant smoothly
+		// Cancel most gravity across all valid live bones of a held actor's ragdoll
 		if (actor && !a_slot.cachedActorBodies.empty()) {
 			const float heldGrav = std::clamp(1.0f - cfg.ragdollGravityCancel, 0.0f, 1.0f);
 			const bool  calcMass = (a_slot.cachedTotalMass <= 0.0f);
 			float       massSum = 0.0f;
-			for (auto* b : a_slot.cachedActorBodies) {
-				if (PhysicsUtils::IsDynamicBody(b)) {
+			for (const auto& bPtr : a_slot.cachedActorBodies) {
+				auto* b = bPtr.get();
+				if (PhysicsUtils::IsBodyValidInWorld(b, a_world)) {
 					b->motion.gravityFactor = heldGrav;
 					if (calcMass) {
 						massSum += b->motion.GetMass();
 					}
+				} else if (b && b->world != a_world->GetWorld1()) {
+					sawDetachedBody = true;
 				}
 			}
 			if (calcMass && massSum > 0.0f) {
@@ -401,9 +431,10 @@ namespace DTVR
 			}
 		}
 
-		if (!PhysicsUtils::IsDynamicBody(body)) {
-			// Still waiting 1-2 frames for actor ragdoll transition to become dynamic; refresh cache next frame
+		if (!PhysicsUtils::IsBodyValidInWorld(body, a_world)) {
+			// Waiting for ragdoll transition or body was detached/swapped; refresh cache next frame outside worldLock
 			a_slot.cached3DRoot = nullptr;
+			a_slot.bodyRefreshTimer = 0.0f;
 			a_slot.wasCasting = a_prep.isCasting;
 			return;
 		}
@@ -465,8 +496,9 @@ namespace DTVR
 			const float dualShare = otherHeldBody ? 0.5f : 1.0f;
 			const float blend = std::clamp(assistScale * dualShare * std::min(1.0f, a_dt * 26.0f), 0.04f, 0.70f);
 
-			for (auto* b : a_slot.cachedActorBodies) {
-				if (b == body || b == otherHeldBody || !PhysicsUtils::IsDynamicBody(b)) {
+			for (const auto& bPtr : a_slot.cachedActorBodies) {
+				auto* b = bPtr.get();
+				if (b == body || b == otherHeldBody || !PhysicsUtils::IsBodyValidInWorld(b, a_world)) {
 					continue;
 				}
 				const RE::NiPoint3 bVel = PhysicsUtils::FromHavok(b->motion.linearVelocity);
@@ -475,6 +507,10 @@ namespace DTVR
 					cfg.maxLinearVelocityClamp);
 				b->SetLinearVelocity(PhysicsUtils::ToHavok(newBVel));
 			}
+		}
+
+		if (sawDetachedBody) {
+			a_slot.bodyRefreshTimer = 0.0f;
 		}
 
 		// Gentle angular damping to prevent wild spinning
@@ -517,7 +553,8 @@ namespace DTVR
 		a_slot.targetFormID = cand.ref->GetFormID();
 		a_slot.isActor = cand.isActor;
 		a_slot.boneName = cand.boneName;
-		a_slot.lastKnownBody = cand.body;
+		a_slot.lastKnownBody = RE::hkRefPtr<RE::hkpRigidBody>(cand.body);
+		a_slot.wasActorDead = cand.actor ? cand.actor->IsDead() : false;
 		a_slot.localHitOffsetHavok = cand.localHitOffsetHavok;
 
 		// Lock target at the exact distance where it was grabbed relative to the hand
@@ -664,20 +701,25 @@ namespace DTVR
 
 		// Apply throw impulse/velocity under write lock
 		if (a_applyThrow && ref && a_world) {
-			auto*             curRoot = ref->Get3D();
-			RE::hkpRigidBody* primaryBody =
-				(curRoot && curRoot == a_slot.cached3DRoot && a_slot.lastKnownBody) ?
-                    a_slot.lastKnownBody :
-                    PhysicsUtils::ResolveTargetBody(ref, a_slot.boneName, a_slot.lastKnownBody);
+			auto*                         curRoot = ref->Get3D();
+			RE::hkRefPtr<RE::hkpRigidBody> primaryBody;
+			if (curRoot && curRoot == a_slot.cached3DRoot && a_slot.lastKnownBody &&
+				a_slot.lastKnownBody->world == a_world->GetWorld1()) {
+				primaryBody = a_slot.lastKnownBody;
+			} else {
+				primaryBody = RE::hkRefPtr<RE::hkpRigidBody>(
+					PhysicsUtils::ResolveTargetBody(ref, a_slot.boneName, a_slot.lastKnownBody.get()));
+			}
+
 			if (primaryBody) {
-				std::vector<RE::hkpRigidBody*> fallbackBodies;
-				const std::vector<RE::hkpRigidBody*>* actorBodiesPtr = nullptr;
+				std::vector<RE::hkRefPtr<RE::hkpRigidBody>> fallbackBodies;
+				const std::vector<RE::hkRefPtr<RE::hkpRigidBody>>* actorBodiesPtr = nullptr;
 				if (actor && curRoot) {
 					if (curRoot == a_slot.cached3DRoot && !a_slot.cachedActorBodies.empty()) {
 						actorBodiesPtr = &a_slot.cachedActorBodies;
 					} else {
 						fallbackBodies.reserve(32);
-						PhysicsUtils::CollectRigidBodies(curRoot, fallbackBodies);
+						PhysicsUtils::CollectRigidBodiesRef(curRoot, fallbackBodies);
 						actorBodiesPtr = &fallbackBodies;
 					}
 				}
@@ -685,13 +727,15 @@ namespace DTVR
 				const float throwSpeed = PhysicsUtils::Length(throwVel);
 				if (throwSpeed > 40.0f) {
 					RE::BSWriteLockGuard lock(a_world->worldLock);
-					if (PhysicsUtils::IsDynamicBody(primaryBody)) {
-						primaryBody->SetLinearVelocity(PhysicsUtils::ToHavok(throwVel));
+					auto*                primRaw = primaryBody.get();
+					if (PhysicsUtils::IsBodyValidInWorld(primRaw, a_world)) {
+						primRaw->SetLinearVelocity(PhysicsUtils::ToHavok(throwVel));
 					}
 					if (actor && actorBodiesPtr && cfg.secondaryBoneFollowFactor > 0.01f) {
 						const RE::hkVector4 sharedVel = PhysicsUtils::ToHavok(throwVel * cfg.secondaryBoneFollowFactor);
-						for (auto* b : *actorBodiesPtr) {
-							if (b != primaryBody && PhysicsUtils::IsDynamicBody(b)) {
+						for (const auto& bPtr : *actorBodiesPtr) {
+							auto* b = bPtr.get();
+							if (b != primRaw && PhysicsUtils::IsBodyValidInWorld(b, a_world)) {
 								b->SetLinearVelocity(sharedVel);
 							}
 						}
@@ -710,7 +754,7 @@ namespace DTVR
 					tt.lastVel = throwVel;
 					tt.hasLastVel = true;
 					tt.remainingTime = cfg.thrownTrackDuration;
-					_thrownTargets.push_back(tt);
+					_thrownTargets.push_back(std::move(tt));
 
 					if (throwSpeed > cfg.minImpactSpeed) {
 						PhysicsUtils::TriggerHaptic(a_slot.isLeft, 0.25f);
@@ -739,7 +783,7 @@ namespace DTVR
 
 		for (auto it = _thrownTargets.begin(); it != _thrownTargets.end();) {
 			it->remainingTime -= a_dt;
-			auto refPtr = it->targetHandle.get();
+			auto  refPtr = it->targetHandle.get();
 			auto* curRoot = refPtr ? refPtr->Get3D() : nullptr;
 			if (it->remainingTime <= 0.0f || !refPtr || !curRoot) {
 				it = _thrownTargets.erase(it);
@@ -758,7 +802,8 @@ namespace DTVR
 			// Resolve target body OUTSIDE worldLock using cached 3D root
 			if (curRoot != it->cached3DRoot || !it->lastKnownBody) {
 				it->cached3DRoot = curRoot;
-				it->lastKnownBody = PhysicsUtils::ResolveTargetBody(refPtr.get(), it->boneName, it->lastKnownBody);
+				it->lastKnownBody = RE::hkRefPtr<RE::hkpRigidBody>(
+					PhysicsUtils::ResolveTargetBody(refPtr.get(), it->boneName, it->lastKnownBody.get()));
 			}
 
 			if (!it->lastKnownBody) {
@@ -770,27 +815,31 @@ namespace DTVR
 		}
 	}
 
-	void TelekinesisController::PollThrownTargetsLocked(float a_dt)
+	void TelekinesisController::PollThrownTargetsLocked(RE::bhkWorld* a_world, float a_dt)
 	{
-		if (_thrownTargets.empty()) {
+		if (_thrownTargets.empty() || !a_world) {
 			return;
 		}
 
 		const auto& cfg = Settings::Get();
 
-		for (auto it = _thrownTargets.begin(); it != _thrownTargets.end();) {
-			auto* body = it->lastKnownBody;
-			if (!body || !PhysicsUtils::IsDynamicBody(body)) {
-				it = _thrownTargets.erase(it);
+		for (auto& tt : _thrownTargets) {
+			if (tt.remainingTime <= 0.0f) {
+				continue;
+			}
+			auto* body = tt.lastKnownBody.get();
+			if (!PhysicsUtils::IsBodyValidInWorld(body, a_world)) {
+				// Mark expired so PrepareThrownTargets erases and releases hkRefPtr OUTSIDE worldLock
+				tt.remainingTime = 0.0f;
 				continue;
 			}
 
 			const RE::NiPoint3 curVel = PhysicsUtils::FromHavok(body->motion.linearVelocity);
 			const RE::NiPoint3 curPos = PhysicsUtils::LocalHavokToWorldSkyrim(body, RE::NiPoint3{});
 
-			if (it->hasLastVel) {
+			if (tt.hasLastVel) {
 				// Account for natural gravity (~-9.8 m/s^2 ≈ -686 Skyrim units/s^2) on Z
-				const RE::NiPoint3 expectedVel = it->lastVel + RE::NiPoint3{ 0.0f, 0.0f, -686.0f * a_dt };
+				const RE::NiPoint3 expectedVel = tt.lastVel + RE::NiPoint3{ 0.0f, 0.0f, -686.0f * a_dt };
 				const float        expSpeed = PhysicsUtils::Length(expectedVel);
 				if (expSpeed > cfg.minImpactSpeed) {
 					const RE::NiPoint3 dir = expectedVel * (1.0f / expSpeed);
@@ -798,26 +847,24 @@ namespace DTVR
 					const float        decel = expSpeed - velAlong;
 					if (decel >= cfg.minImpactSpeed) {
 						PendingImpact imp{};
-						imp.sourceHandle = it->targetHandle;
-						imp.sourceFormID = it->targetFormID;
+						imp.sourceHandle = tt.targetHandle;
+						imp.sourceFormID = tt.targetFormID;
 						imp.impactPos = curPos;
 						imp.impactDir = dir;
 						imp.impactSpeed = decel;
 						imp.mass = std::max(1.0f, body->motion.GetMass());
-						imp.sourceIsActor = it->isActor;
+						imp.sourceIsActor = tt.isActor;
 						imp.hapticHand = -1;
 						_pendingImpacts.push_back(imp);
 					}
 				}
 			}
 
-			it->lastVel = curVel;
-			it->hasLastVel = true;
+			tt.lastVel = curVel;
+			tt.hasLastVel = true;
 
-			if (PhysicsUtils::Length(curVel) < 60.0f && it->remainingTime < cfg.thrownTrackDuration - 0.35f) {
-				it = _thrownTargets.erase(it);
-			} else {
-				++it;
+			if (PhysicsUtils::Length(curVel) < 60.0f && tt.remainingTime < cfg.thrownTrackDuration - 0.35f) {
+				tt.remainingTime = 0.0f;
 			}
 		}
 	}
@@ -932,13 +979,14 @@ namespace DTVR
 		if (!a_actor || !a_world || !a_actor->Get3D()) {
 			return;
 		}
-		std::vector<RE::hkpRigidBody*> bodies;
+		std::vector<RE::hkRefPtr<RE::hkpRigidBody>> bodies;
 		bodies.reserve(32);
-		PhysicsUtils::CollectRigidBodies(a_actor->Get3D(), bodies);
+		PhysicsUtils::CollectRigidBodiesRef(a_actor->Get3D(), bodies);
 
 		RE::BSWriteLockGuard lock(a_world->worldLock);
-		for (auto* b : bodies) {
-			if (PhysicsUtils::IsDynamicBody(b)) {
+		for (const auto& bPtr : bodies) {
+			auto* b = bPtr.get();
+			if (PhysicsUtils::IsBodyValidInWorld(b, a_world)) {
 				b->motion.gravityFactor = 1.0f;
 			}
 		}

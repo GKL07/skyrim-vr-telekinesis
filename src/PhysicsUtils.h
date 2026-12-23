@@ -57,7 +57,9 @@ namespace DTVR
 		[[nodiscard]] RE::hkpRigidBody* GetRigidBodyFromNode(RE::NiAVObject* a_node);
 		[[nodiscard]] RE::hkpRigidBody* GetRigidBodyFromCollidable(const RE::hkpCollidable* a_collidable);
 		[[nodiscard]] bool              IsDynamicBody(const RE::hkpRigidBody* a_body);
+		[[nodiscard]] bool              IsBodyValidInWorld(const RE::hkpRigidBody* a_body, RE::bhkWorld* a_world);
 		void                            CollectRigidBodies(RE::NiAVObject* a_root, std::vector<RE::hkpRigidBody*>& a_outBodies);
+		void                            CollectRigidBodiesRef(RE::NiAVObject* a_root, std::vector<RE::hkRefPtr<RE::hkpRigidBody>>& a_outBodies);
 		[[nodiscard]] bool              IsBodyOwnedByRef(RE::TESObjectREFR* a_ref, const RE::hkpRigidBody* a_body);
 
 		// Find exact bone (or closest bone to ray/point) on an Actor's 3D skeleton

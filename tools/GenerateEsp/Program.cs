@@ -22,27 +22,16 @@ var effectFormKey = new FormKey(modKey, 0x000800);
 var spellFormKey = new FormKey(modKey, 0x000801);
 var eitherHandFormKey = new FormKey(skyrimEsm, 0x00013F44);
 
-static ConditionFloat CreateNeverApplyCondition() => new()
-{
-    CompareOperator = CompareOperator.GreaterThan,
-    ComparisonValue = 100.0f,
-    Data = new GetRandomPercentConditionData
-    {
-        RunOnType = Condition.RunOnType.Subject,
-    },
-};
-
 var mgef = new MagicEffect(effectFormKey, SkyrimRelease.SkyrimSE)
 {
     EditorID = "DTVR_TelekinesisEffect",
     Name = "VR Telekinesis",
     Description = "Channel telekinetic force through this hand to grab, reel, slam, and throw NPCs, creatures, or objects.",
-    Flags = MagicEffect.Flag.NoRecast
-        | MagicEffect.Flag.NoHitEvent
+    Flags = MagicEffect.Flag.NoHitEvent
         | MagicEffect.Flag.NoHitEffect
-        | MagicEffect.Flag.NoDuration
         | MagicEffect.Flag.NoMagnitude
         | MagicEffect.Flag.NoArea
+        | MagicEffect.Flag.Painless
         | MagicEffect.Flag.HideInUI,
     BaseCost = 1.0f,
     MagicSkill = ActorValue.Alteration,
@@ -56,9 +45,6 @@ var mgef = new MagicEffect(effectFormKey, SkyrimRelease.SkyrimSE)
     DualCastScale = 1.0f,
     CastingSoundLevel = SoundLevel.Normal,
 };
-// Prevents Skyrim's TargetActor concentration caster from instantiating/expiring ScriptEffect on held NPCs 90-180x/sec
-// while still allowing Skyrim VR to render the native 3D ranged spell aiming crosshair on both hands.
-mgef.Conditions.Add(CreateNeverApplyCondition());
 mod.MagicEffects.Add(mgef);
 
 var spell = new Spell(spellFormKey, SkyrimRelease.SkyrimSE)
@@ -68,7 +54,10 @@ var spell = new Spell(spellFormKey, SkyrimRelease.SkyrimSE)
     Description = "Hold Trigger to grab any NPC, creature, or physics object at the exact spot you aim at. Can be equipped in one or both hands independently. Tilt palm up to pull closer or palm down to push farther; release while swinging to throw.",
     EquipmentType = eitherHandFormKey.ToNullableLink<IEquipTypeGetter>(),
     BaseCost = 1,
-    Flags = SpellDataFlag.ManualCostCalc | SpellDataFlag.NoDualCastModification,
+    Flags = SpellDataFlag.ManualCostCalc
+        | SpellDataFlag.IgnoreResistance
+        | SpellDataFlag.NoAbsorbOrReflect
+        | SpellDataFlag.NoDualCastModification,
     Type = SpellType.Spell,
     ChargeTime = 0.0f,
     CastType = CastType.Concentration,
@@ -76,6 +65,9 @@ var spell = new Spell(spellFormKey, SkyrimRelease.SkyrimSE)
     CastDuration = 0.0f,
     Range = 1800.0f,
 };
+// Duration = 1 (without NoDuration or NoRecast) lets Skyrim's Concentration caster keep a single active effect
+// alive instead of creating/destroying it every frame, while IgnoreResistance + NoAbsorbOrReflect prevent
+// any "NPC resisted" HUD notifications.
 var spellEffect = new Effect
 {
     BaseEffect = mgef.ToNullableLink<IMagicEffectGetter>(),
@@ -83,10 +75,9 @@ var spellEffect = new Effect
     {
         Magnitude = 0.0f,
         Area = 0,
-        Duration = 0,
+        Duration = 1,
     },
 };
-spellEffect.Conditions.Add(CreateNeverApplyCondition());
 spell.Effects.Add(spellEffect);
 mod.Spells.Add(spell);
 
@@ -118,11 +109,11 @@ if (verifySpell.EquipmentType.FormKey != eitherHandFormKey)
 {
     throw new InvalidOperationException($"Unexpected EquipmentType FormKey: {verifySpell.EquipmentType.FormKey}");
 }
-if (verifyEffect.Conditions.Count != 1 || verifySpell.Effects.First().Conditions.Count != 1)
+if (verifyEffect.Conditions.Count != 0 || verifySpell.Effects.First().Conditions.Count != 0)
 {
-    throw new InvalidOperationException("Expected never-apply condition on both MGEF and SPEL effect.");
+    throw new InvalidOperationException("Expected zero conditions on MGEF and SPEL effect to prevent resist notifications.");
 }
 
 Console.WriteLine($"Successfully generated and verified {outputPath} ({new FileInfo(outputPath).Length} bytes)");
-Console.WriteLine($"  MGEF: {verifyEffect.EditorID} (0x{verifyEffect.FormKey.ID:X6}), Conditions={verifyEffect.Conditions.Count}");
+Console.WriteLine($"  MGEF: {verifyEffect.EditorID} (0x{verifyEffect.FormKey.ID:X6})");
 Console.WriteLine($"  SPEL: {verifySpell.EditorID} (0x{verifySpell.FormKey.ID:X6}) -> EitherHand ({verifySpell.EquipmentType.FormKey})");

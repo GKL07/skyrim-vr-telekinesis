@@ -4,6 +4,37 @@
 
 namespace DTVR::Crush
 {
+	struct Buttons
+	{
+		bool valid{};
+		bool grip{};
+		bool trigger{};
+	};
+
+	struct HoldInput
+	{
+		Buttons last{};
+		float missing{};
+		bool triggerOwned{};
+
+		// A failed poll is not a release. A real open sample cancels immediately.
+		Buttons Update(Buttons sample, float dt)
+		{
+			missing = sample.valid ? 0.0f : missing + dt;
+			if (sample.valid || missing >= 0.08f) {
+				last = sample;
+			}
+			triggerOwned |= last.trigger;
+			return last;
+		}
+
+		bool Released() const { return triggerOwned && last.valid && !last.trigger; }
+		bool Continue(bool ispvr) const
+		{
+			return !Released() && (last.trigger || (ispvr && last.grip));
+		}
+	};
+
 	// Per grab. Opening the hand cancels the partial pulse.
 	struct Charge
 	{
@@ -21,6 +52,11 @@ namespace DTVR::Crush
 			}
 		}
 	};
+
+	inline float BendOffset(float distance, float radius)
+	{
+		return std::clamp(distance - 0.45f * radius, -25.0f, 45.0f);
+	}
 
 	inline float Damage(float base, float alteration, float magicka)
 	{

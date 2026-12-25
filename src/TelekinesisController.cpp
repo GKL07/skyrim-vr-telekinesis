@@ -38,7 +38,12 @@ namespace DTVR
 	void TelekinesisController::HandSlot::Clear()
 	{
 		active = false;
+		Crush::CaptureGrip(isLeft, false);
 		crush = {};
+		input = {};
+		bridged = false;
+		waitForTrigger = false;
+		foldingBodies = 0;
 		waitForOpen = false;
 		probeCooldown = 0.0f;
 		targetHandle.reset();
@@ -84,17 +89,11 @@ namespace DTVR
 				if (slot.active) {
 					ReleaseHand(slot, player, world, false);
 				}
-				slot.wasCasting = false;
-			}
-		} else {
-			for (auto& slot : _hands) {
-				slot.Clear();
-				slot.wasCasting = false;
 			}
 		}
-
 		for (auto& slot : _hands) {
-			slot.waitForOpen = false;
+			slot.Clear();
+			slot.wasCasting = false;
 		}
 		_finishes.clear();
 		_thrownTargets.clear();
@@ -149,6 +148,12 @@ namespace DTVR
 		const bool leftCasting = IsHandCastingOurSpell(a_player, true);
 		const bool rightCasting = IsHandCastingOurSpell(a_player, false);
 		if (!leftCasting && !rightCasting && !_hands[0].active && !_hands[1].active && _thrownTargets.empty()) {
+			for (auto& hand : _hands) {
+				hand.waitForTrigger = false;
+				if (hand.waitForOpen) {
+					hand.Clear();
+				}
+			}
 			_hands[0].probeCooldown = 0.0f;
 			_hands[0].wasCasting = false;
 			_hands[1].probeCooldown = 0.0f;
@@ -287,20 +292,45 @@ namespace DTVR
 		PreparedHand     prep{};
 		RE::MagicCaster* caster = nullptr;
 		const auto& cfg = Settings::Get();
-		const bool grip = cfg.enableForceCrush && (a_slot.active || a_slot.waitForOpen) &&
-			Crush::PalmClosed(a_slot.isLeft);
-		if (a_slot.waitForOpen) {
-			a_slot.waitForOpen = grip;
-			if (grip) {
+		const bool nativeCast = IsHandCastingOurSpell(a_player, a_slot.isLeft, &caster);
+		const bool monitor = cfg.enableForceCrush && (a_slot.active || a_slot.waitForOpen || a_slot.waitForTrigger);
+		const auto buttons = monitor ? a_slot.input.Update(Crush::GetButtons(a_slot.isLeft), a_dt) : Crush::Buttons{};
+		const bool grip = buttons.grip;
+
+		if (a_slot.waitForTrigger) {
+			a_slot.waitForTrigger = nativeCast && !buttons.trigger;
+			if (a_slot.waitForTrigger) {
 				return prep;
 			}
 		}
-		const bool nativeCast = IsHandCastingOurSpell(a_player, a_slot.isLeft, &caster);
-		// ISPVR releases concentration on grip. Only continue an existing grab,
-		// and only while this exact spell is still drawn in the same hand.
-		const bool bridge = !nativeCast && grip && a_slot.active && Crush::UsesGripCasting() &&
+		if (a_slot.waitForOpen) {
+			a_slot.waitForOpen = grip && nativeCast;
+			if (a_slot.waitForOpen) {
+				Crush::CaptureGrip(a_slot.isLeft, true);
+				return prep;
+			}
+			Crush::CaptureGrip(a_slot.isLeft, false);
+		}
+		if (a_slot.active && cfg.bridgeISPVR && a_slot.input.Released()) {
+			if (cfg.debugLogging) {
+				SKSE::log::info("Crush {} trigger released, charge={:.3f}", a_slot.isLeft ? "L" : "R", a_slot.crush.elapsed);
+			}
+			ReleaseHand(a_slot, a_player, a_world, true);
+			a_slot.waitForTrigger = nativeCast;
+			return prep;
+		}
+
+		// Trigger is independent of ISPVR's synthetic cast/release events.
+		// Never acquire a new target through the fallback or carry it across spells.
+		const bool bridge = !nativeCast && a_slot.active && cfg.bridgeISPVR &&
+			a_slot.input.Continue(Crush::UsesGripCasting()) &&
 			!a_player->IsDead() && a_player->AsActorState()->IsWeaponDrawn() &&
 			a_player->GetEquippedObject(a_slot.isLeft != PhysicsUtils::IsLeftHandedVRMode()) == SpellManager::Get().GetSpell();
+		if (cfg.debugLogging && a_slot.active && (grip != a_slot.crush.closed || bridge != a_slot.bridged || (!nativeCast && !bridge))) {
+			SKSE::log::info("Crush {} target={:08X} valid={} trigger={} grip={} cast={} bridge={} charge={:.3f}",
+				a_slot.isLeft ? "L" : "R", a_slot.targetFormID, buttons.valid, buttons.trigger, grip, nativeCast, bridge, a_slot.crush.elapsed);
+		}
+		a_slot.bridged = bridge;
 		const bool isCasting = nativeCast || bridge;
 		prep.isCasting = isCasting;
 
@@ -368,6 +398,11 @@ namespace DTVR
 
 		auto*       ref = refPtr.get();
 		auto*       actor = a_slot.isActor ? ref->As<RE::Actor>() : nullptr;
+		Crush::CaptureGrip(a_slot.isLeft, true);
+		if (actor && grip && !a_slot.crush.closed) {
+			a_slot.foldForward = PhysicsUtils::Normalize(ref->Get3D()->world.rotate.GetVectorY(), pose.forward);
+			PhysicsUtils::TriggerHaptic(a_slot.isLeft, 0.18f);
+		}
 		a_slot.crush.Advance(grip, a_dt);
 		a_slot.holdElapsed += a_dt;
 
@@ -534,10 +569,13 @@ namespace DTVR
 
 		body->SetLinearVelocity(PhysicsUtils::ToHavok(cmdVel));
 
-		// Bias unheld limbs toward the ragdoll centroid, without moving joints
-		// directly or assuming a particular skeleton or character size.
+		// A straight pull along a limb just pushes into the joint constraints.
+		// Curl distant parts forward while drawing the core back. Use a stable
+		// direction from the start of the squeeze, even if the body spins.
+		a_slot.foldingBodies = 0;
 		const bool fold = actor && a_slot.crush.closed && cfg.crushFoldSpeed > 0.0f;
 		RE::NiPoint3 center{};
+		float radius = 0.0f;
 		if (fold) {
 			float count = 0.0f;
 			for (const auto& part : a_slot.cachedActorBodies) {
@@ -547,6 +585,12 @@ namespace DTVR
 				}
 			}
 			center = count ? center * (1.0f / count) : curGrabWorld;
+			for (const auto& part : a_slot.cachedActorBodies) {
+				if (PhysicsUtils::IsBodyValidInWorld(part.get(), a_world)) {
+					const auto offset = PhysicsUtils::LocalHavokToWorldSkyrim(part.get(), {}) - center;
+					radius = std::max(radius, PhysicsUtils::Length(offset));
+				}
+			}
 		}
 
 		// Mass-aware whole-body follow assist: prevents light/small bones (hands, feet, legs)
@@ -557,7 +601,8 @@ namespace DTVR
 			const float massRatio = std::clamp(grabbedMass / totalMass, 0.02f, 1.0f);
 			const float assistScale = std::clamp(cfg.heldBodyAssistFactor * (1.35f - massRatio), 0.12f, 0.80f);
 			const float dualShare = otherHeldBody ? 0.5f : 1.0f;
-			const float blend = std::clamp(assistScale * dualShare * std::min(1.0f, a_dt * 26.0f), 0.04f, 0.70f);
+			const float blend = fold ? 1.0f - std::exp(-95.0f * a_dt) :
+				std::clamp(assistScale * dualShare * std::min(1.0f, a_dt * 26.0f), 0.04f, 0.70f);
 
 			for (const auto& bPtr : a_slot.cachedActorBodies) {
 				auto* b = bPtr.get();
@@ -568,7 +613,10 @@ namespace DTVR
 				auto goal = cmdVel;
 				if (fold) {
 					const auto inward = center - PhysicsUtils::LocalHavokToWorldSkyrim(b, {});
-					goal = goal + PhysicsUtils::ClampLength(inward * 6.0f, cfg.crushFoldSpeed);
+					const float bend = Crush::BendOffset(PhysicsUtils::Length(inward), radius);
+					const auto curl = inward + a_slot.foldForward * bend;
+					goal = goal + PhysicsUtils::ClampLength(curl * 15.0f, cfg.crushFoldSpeed);
+					++a_slot.foldingBodies;
 				}
 				const RE::NiPoint3 newBVel = PhysicsUtils::ClampLength(
 					bVel + (goal - bVel) * blend,
@@ -617,6 +665,10 @@ namespace DTVR
 		if (!actor && (!cfg.crushObjects || ref->HasQuestObject())) {
 			return;
 		}
+		if (cfg.debugLogging) {
+			SKSE::log::info("Crush {} pulse target={:08X} folding bodies={} cached={}",
+				slot.isLeft ? "L" : "R", slot.targetFormID, slot.foldingBodies, slot.cachedActorBodies.size());
+		}
 		Crush::Feedback(ref.get(), slot.isLeft);
 		auto* values = player->AsActorValueOwner();
 		const float damage = Crush::Damage(cfg.crushDamage,
@@ -635,6 +687,7 @@ namespace DTVR
 			if (hand.active && hand.targetFormID == id) {
 				ReleaseHand(hand, player, world, false);
 				hand.waitForOpen = true;
+				Crush::CaptureGrip(hand.isLeft, true);
 			}
 		}
 		if (actor) {
@@ -674,6 +727,10 @@ namespace DTVR
 
 		a_slot.Clear();
 		a_slot.active = true;
+		Crush::CaptureGrip(a_slot.isLeft, true);
+		if (cfg.enableForceCrush) {
+			a_slot.input.Update(Crush::GetButtons(a_slot.isLeft), 0.0f);
+		}
 		a_slot.targetHandle = cand.ref->CreateRefHandle();
 		a_slot.targetFormID = cand.ref->GetFormID();
 		a_slot.isActor = cand.isActor;

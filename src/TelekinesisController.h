@@ -26,6 +26,11 @@ namespace DTVR
 			bool                isLeft{ false };
 			bool                active{ false };
 			Crush::Charge       crush{};
+			Crush::HoldInput    input{};
+			bool                bridged{ false };
+			bool                waitForTrigger{ false };
+			RE::NiPoint3        foldForward{};
+			std::size_t         foldingBodies{};
 			bool                waitForOpen{ false };
 			bool                wasCasting{ false };
 			float               probeCooldown{ 0.0f };

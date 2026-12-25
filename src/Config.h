@@ -50,7 +50,7 @@ namespace DTVR
 		bool  crushDismember{ true };
 		bool  crushObjects{ true };
 		float crushDamage{ 150.0f };
-		float crushFoldSpeed{ 230.0f };
+		float crushFoldSpeed{ 440.0f };
 
 		// [Damage]
 		bool  enableImpactDamage{ true };

@@ -1,9 +1,11 @@
 #include "ForceCrush.h"
 #include "Config.h"
+#include "GripInput.h"
 #include "PhysicsUtils.h"
 
 #include <nlohmann/json.hpp>
 #include <sstream>
+#include <atomic>
 
 namespace DTVR::Crush
 {
@@ -61,10 +63,54 @@ namespace DTVR::Crush
 			}
 		}
 
+		// SKSEVR PluginAPI.h v1, interface 0x10. Callbacks run in increasing
+		// sort order. ISPVR registers at INT_MAX and may clear the grip bits.
+		struct VRInterface
+		{
+			using Callback = void (*)(std::uint32_t, vr::VRControllerState_t*, std::uint32_t, bool&);
+			std::uint32_t version, sourceVersion, targetVersion;
+			bool (*actionsEnabled)();
+			void (*registerController)(SKSE::PluginHandle, std::int32_t, Callback);
+		};
+
+		struct Controller
+		{
+			std::atomic<std::int64_t> captureUntil{};
+			std::atomic<std::uint64_t> sample{};
+		};
+		Controller controllers[2];
+
+		std::int64_t Now()
+		{
+			return std::chrono::duration_cast<std::chrono::milliseconds>(
+				std::chrono::steady_clock::now().time_since_epoch()).count();
+		}
+
+		void OnController(std::uint32_t index, vr::VRControllerState_t* state, std::uint32_t size, bool&)
+		{
+			if (!state || size < sizeof(*state)) {
+				return;
+			}
+			auto* system = vr::VRSystem();
+			if (!system) {
+				return;
+			}
+			const auto role = system->GetControllerRoleForTrackedDeviceIndex(index);
+			if (role != vr::TrackedControllerRole_LeftHand && role != vr::TrackedControllerRole_RightHand) {
+				return;
+			}
+			auto& hand = controllers[role == vr::TrackedControllerRole_LeftHand ? 0 : 1];
+			const auto now = Now();
+			const auto buttons = ReadButtons(*state, Settings::Get().crushGripTouch, now < hand.captureUntil.load());
+			// Publish one coherent sample. Never access game objects in this callback.
+			hand.sample.store((static_cast<std::uint64_t>(now) << 2) |
+				(buttons.grip ? 1u : 0u) | (buttons.trigger ? 2u : 0u));
+		}
+
 		void LoadEffects()
 		{
 			// Borrow just the shader and one-shot sound, never cast these spells.
-			for (auto id : { 0x2DD29u, 0x4DBA4u, 0x5AD5Fu }) {  // Lightning Bolt, Soul Trap, Paralyze
+			for (auto id : { 0x4DBA4u, 0x5AD5Fu }) {  // Soul Trap, Paralyze
 				auto* spell = RE::TESForm::LookupByID<RE::SpellItem>(id);
 				if (!spell) {
 					continue;
@@ -119,21 +165,45 @@ namespace DTVR::Crush
 		return gripCasting && Settings::Get().bridgeISPVR;
 	}
 
-	bool PalmClosed(bool physicalLeft)
+	void InstallInput(const SKSE::LoadInterface* skse)
 	{
-		// Direct OpenVR state precedes the SKSEVR callbacks that mask grip.
+		if (!REL::Module::IsVR() || !Settings::Get().enableForceCrush) {
+			return;
+		}
+		auto* api = static_cast<VRInterface*>(skse->QueryInterface(0x10));
+		if (!api || api->version != 1 || !api->registerController) {
+			SKSE::log::warn("Force Crush: no SKSEVR controller callback, using OpenVR polling");
+			return;
+		}
+		api->registerController(skse->GetPluginHandle(), std::numeric_limits<std::int32_t>::min(), OnController);
+		SKSE::log::info("Force Crush: registered early SKSEVR controller callback");
+	}
+
+	void CaptureGrip(bool left, bool active)
+	{
+		// Renew only during gameplay. A paused update loop cannot keep masking grip.
+		const auto& cfg = Settings::Get();
+		controllers[left ? 0 : 1].captureUntil.store(
+			active && cfg.enableForceCrush && cfg.bridgeISPVR ? Now() + 120 : 0);
+	}
+
+	Buttons GetButtons(bool physicalLeft)
+	{
+		const auto sample = controllers[physicalLeft ? 0 : 1].sample.load();
+		if (sample && Now() - static_cast<std::int64_t>(sample >> 2) <= 80) {
+			return { true, (sample & 1) != 0, (sample & 2) != 0 };
+		}
 		auto* system = vr::VRSystem();
 		if (!system) {
-			return false;
+			return {};
 		}
 		const auto index = system->GetTrackedDeviceIndexForControllerRole(
 			physicalLeft ? vr::TrackedControllerRole_LeftHand : vr::TrackedControllerRole_RightHand);
 		vr::VRControllerState_t state{};
 		if (index == vr::k_unTrackedDeviceIndexInvalid || !system->GetControllerState(index, &state, sizeof(state))) {
-			return false;
+			return {};
 		}
-		const auto buttons = Settings::Get().crushGripTouch ? state.ulButtonTouched : state.ulButtonPressed;
-		return (buttons & vr::ButtonMaskFromId(vr::k_EButton_Grip)) != 0;
+		return ReadButtons(state, Settings::Get().crushGripTouch, false);
 	}
 
 	void Feedback(RE::TESObjectREFR* target, bool left)

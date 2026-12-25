@@ -93,6 +93,7 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 	SKSE::Init(a_skse);
 
 	DTVR::Settings::Get().Load();
+	DTVR::Crush::InstallInput(a_skse);
 	if (DTVR::Settings::Get().debugLogging) {
 		spdlog::set_level(spdlog::level::debug);
 	}

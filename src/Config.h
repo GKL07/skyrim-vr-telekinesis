@@ -43,6 +43,15 @@ namespace DTVR
 		float wristResponseCurve{ 2.0f };
 		bool  invertWristDirection{ false };
 
+		// [ForceCrush]
+		bool  enableForceCrush{ true };
+		bool  crushGripTouch{ false };
+		bool  bridgeISPVR{ true };
+		bool  crushDismember{ true };
+		bool  crushObjects{ true };
+		float crushDamage{ 150.0f };
+		float crushFoldSpeed{ 230.0f };
+
 		// [Damage]
 		bool  enableImpactDamage{ true };
 		float grabDamageGraceSeconds{ 0.65f };

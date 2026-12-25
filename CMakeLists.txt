@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(DualTelekinesisVR VERSION 1.6.0 LANGUAGES CXX)
+project(DualTelekinesisVR VERSION 1.7.0 LANGUAGES CXX)
 
 # Build with CommonLibSSE-NG (all runtimes enabled so NG prebuilt library works; runtime guards for VR)
 option(ENABLE_SKYRIM_SE "Build against the Skyrim SE runtime" ON)
@@ -31,6 +31,7 @@ set(BUILD_TESTS OFF CACHE BOOL "" FORCE)
 add_subdirectory("${COMMONLIBSSE_DIR}" CommonLibSSE)
 
 find_package(spdlog CONFIG REQUIRED)
+find_package(nlohmann_json CONFIG REQUIRED)
 
 set(SOURCES
 	src/PCH.h
@@ -39,6 +40,9 @@ set(SOURCES
 	src/Config.cpp
 	src/SpellManager.h
 	src/SpellManager.cpp
+	src/Crush.h
+	src/ForceCrush.h
+	src/ForceCrush.cpp
 	src/PhysicsUtils.h
 	src/PhysicsUtils.cpp
 	src/TelekinesisController.h
@@ -67,6 +71,7 @@ target_link_libraries(${PROJECT_NAME}
 	PRIVATE
 		CommonLibSSE::CommonLibSSE
 		spdlog::spdlog
+		nlohmann_json::nlohmann_json
 )
 
 set_target_properties(${PROJECT_NAME} PROPERTIES

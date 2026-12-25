@@ -15,7 +15,7 @@ var skyrimEsm = ModKey.FromFileName("Skyrim.esm");
 
 var mod = new SkyrimMod(modKey, SkyrimRelease.SkyrimSE);
 mod.ModHeader.Author = "GKL07";
-mod.ModHeader.Description = "Dual-hand VR telekinesis spell with instant ragdoll, exact-bone grabbing, 0.2s weight delay, wrist twist pull/push, throwing, and physics impact damage.";
+mod.ModHeader.Description = "Dual-hand VR telekinesis spell with instant ragdoll, exact-bone grabbing, Force Crush, wrist twist pull/push, throwing, and physics impact damage.";
 mod.ModHeader.Flags |= SkyrimModHeader.HeaderFlag.Small;
 
 var effectFormKey = new FormKey(modKey, 0x000800);
@@ -51,7 +51,7 @@ var spell = new Spell(spellFormKey, SkyrimRelease.SkyrimSE)
 {
     EditorID = "DTVR_TelekinesisSpell",
     Name = "Telekinesis (VR)",
-    Description = "Hold Trigger to grab any NPC, creature, or physics object at the exact spot you aim at. Can be equipped in one or both hands independently. Tilt palm up to pull closer or palm down to push farther; release while swinging to throw.",
+    Description = "Hold Trigger to grab any NPC, creature, or physics object at the exact spot you aim at. Close that hand to crush every half second. Open it to stop crushing. Tilt palm up to pull closer or palm down to push farther; release while swinging to throw.",
     EquipmentType = eitherHandFormKey.ToNullableLink<IEquipTypeGetter>(),
     BaseCost = 1,
     Flags = SpellDataFlag.ManualCostCalc

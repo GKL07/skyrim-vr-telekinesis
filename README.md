@@ -2,6 +2,15 @@
 
 A native C++ **SKSEVR** dual-handed VR telekinesis mod for **Skyrim VR (1.4.15)** built for smooth, weighty Havok physics on Quest 3 and all VR headsets — with **zero local build tools** required.
 
+## BETA v1.7 — Force Crush (OpenAI GPT-6)
+
+Grab a target with **Telekinesis (VR)**, then squeeze **Grip** on that hand. Keep it closed for a pulse every **0.5 seconds**. Open your hand to cancel the next pulse. Each hand charges separately. Wrist tilt still controls distance. A squeeze pulls free limbs inward and each pulse triggers haptics, a magic shader and a sound using Skyrim spell assets.
+
+- At 15 Alteration and 100 permanent Magicka, each pulse deals **150 damage** before game modifiers. Each additional Alteration point adds 0.5% of base damage (up to 50%) and each extra 100 permanent Magicka adds 10% (up to 90%). Tune the base damage and folding speed in the INI under `[ForceCrush]`.
+- [Dismembering Framework](https://www.nexusmods.com/skyrimspecialedition/mods/126203) is optional. With API 1.0.2 and matching limb packs, a fatal pulse or squeezing a corpse requests every configured node present on the skeleton. DF decides which cuts can occur. Living targets, children and ghosts are never dismembered.
+- Objects receive damage and a spell-hit event. A bottle needs a destruction stage or a mod that responds to those events. Quest objects are skipped. The plugin never deletes items to simulate breakage.
+- **ISPVR** can end concentration when you close your hand. The plugin keeps an existing grip active while the same spell is drawn and charges its usual Magicka cost. Match `bCrushGripTouch` to ISPVR (false for grip press, true for grip touch). Disable `bBridgeISPVR` if you use vanilla trigger casting with ISPVR installed. If a separate teleport action shares Grip, unbind it in your controller or gesture settings. The mod does not globally suppress teleportation.
+
 ## Features
 
 - **True Dual-Handed Equippable Spell (like Flames):** Equip **`Telekinesis (VR)`** in your Left hand, Right hand, or **both hands at the same time**. Each hand independently grabs, controls, reels, and throws its own NPC, creature, or physics object (or grab two different limbs on the same giant!).
@@ -12,7 +21,7 @@ A native C++ **SKSEVR** dual-handed VR telekinesis mod for **Skyrim VR (1.4.15)*
   - **Palm facing sideways (`±20°` deadzone):** Keeps target locked at its current distance.
   - **Palm facing UP:** Gradually pulls target closer — the flatter/more upward your palm faces, the faster it pulls.
   - **Palm facing DOWN:** Gradually pushes target farther away — the flatter/more downward your palm faces, the faster it pushes.
-- **Throwing (Including Push/Pull Momentum) & Physics Impact Damage:** Release **Trigger** while swinging your hand, pushing away, or pulling toward you to launch targets with full momentum. Grabbing and lifting targets deals **zero** damage — damage only triggers from genuine high-speed throws or wall/floor/collateral slams.
+- **Throwing (Including Push/Pull Momentum) & Physics Impact Damage:** Release **Trigger** while swinging your hand, pushing away, or pulling toward you to launch targets with full momentum. Grabbing and lifting targets deals **zero** damage — impact damage only triggers from genuine high-speed throws or wall/floor/collateral slams.
 - **Automatically Added & Configurable Magicka Cost:** **`Telekinesis (VR)`** is automatically added to your Alteration spells on load/new game. Costs `1 Magicka/sec` per hand by default (configurable in `.ini`, always free in God Mode / `tgm`).
 - **Built for FUS / Modern VR Modlists:** Designed to work cleanly alongside **VRIK**, **HIGGS**, **PLANCK**, and **Skyrim VR ESL Support**.
 
@@ -20,7 +29,7 @@ A native C++ **SKSEVR** dual-handed VR telekinesis mod for **Skyrim VR (1.4.15)*
 
 You do **not** need to install Visual Studio, CMake, Creation Kit, or any build tools on your PC. Each version is archived as its own permanent download on [**Releases**](../../releases) so you can roll back anytime.
 
-1. Open the [**Releases**](../../releases) page and download the versioned `.zip` (for example, **`DualTelekinesisVR-BETA-v1.6-MO2.zip`**).
+1. Open the [**Releases**](../../releases) page and download the versioned `.zip` (for example, **`DualTelekinesisVR-BETA-v1.7-MO2.zip`**).
 2. In **Mod Organizer 2**, install the `.zip` using **Install a new mod from an archive** (or drag it into MO2's Downloads tab).
 3. Enable the new version in MO2's left pane (if updating from an older version, simply uncheck or remove the old version in MO2) and confirm **`DualTelekinesisVR.esp`** is enabled in the Plugins pane.
 4. Launch Skyrim VR via **SKSEVR**. Equip **`Telekinesis (VR)`** from your Alteration spells in one or both hands!

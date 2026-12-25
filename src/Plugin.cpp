@@ -1,4 +1,5 @@
 #include "Config.h"
+#include "ForceCrush.h"
 #include "SpellManager.h"
 #include "TelekinesisController.h"
 #include "Version.h"
@@ -67,6 +68,7 @@ namespace
 		case SKSE::MessagingInterface::kNewGame:
 			DTVR::TelekinesisController::Get().ResetAll();
 			DTVR::SpellManager::Get().EnsurePlayerHasSpell();
+			DTVR::Crush::Initialize();
 			break;
 
 		default:

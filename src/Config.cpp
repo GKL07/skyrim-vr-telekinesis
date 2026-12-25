@@ -150,6 +150,22 @@ namespace DTVR
 			} else if (key == "binvertwristdirection") {
 				invertWristDirection = ParseBool(val, invertWristDirection);
 			}
+			// [ForceCrush]
+			else if (key == "benableforcecrush") {
+				enableForceCrush = ParseBool(val, enableForceCrush);
+			} else if (key == "bcrushgriptouch") {
+				crushGripTouch = ParseBool(val, crushGripTouch);
+			} else if (key == "bbridgeispvr") {
+				bridgeISPVR = ParseBool(val, bridgeISPVR);
+			} else if (key == "bcrushdismember") {
+				crushDismember = ParseBool(val, crushDismember);
+			} else if (key == "bcrushobjects") {
+				crushObjects = ParseBool(val, crushObjects);
+			} else if (key == "fcrushdamage") {
+				crushDamage = std::clamp(ParseFloat(val, crushDamage), 1.0f, 5000.0f);
+			} else if (key == "fcrushfoldspeed") {
+				crushFoldSpeed = std::clamp(ParseFloat(val, crushFoldSpeed), 0.0f, 500.0f);
+			}
 			// [Damage]
 			else if (key == "benableimpactdamage") {
 				enableImpactDamage = ParseBool(val, enableImpactDamage);

@@ -1,6 +1,7 @@
 #include "TelekinesisController.h"
 
 #include "Config.h"
+#include "ForceCrush.h"
 #include "SpellManager.h"
 
 namespace DTVR
@@ -19,7 +20,8 @@ namespace DTVR
 				return false;
 			}
 
-			const auto source = a_isLeft ? RE::MagicSystem::CastingSource::kLeftHand : RE::MagicSystem::CastingSource::kRightHand;
+			const bool offHand = a_isLeft != PhysicsUtils::IsLeftHandedVRMode();
+			const auto source = offHand ? RE::MagicSystem::CastingSource::kLeftHand : RE::MagicSystem::CastingSource::kRightHand;
 			auto*      caster = a_player->GetMagicCaster(source);
 			if (a_outCaster) {
 				*a_outCaster = caster;
@@ -36,6 +38,8 @@ namespace DTVR
 	void TelekinesisController::HandSlot::Clear()
 	{
 		active = false;
+		crush = {};
+		waitForOpen = false;
 		probeCooldown = 0.0f;
 		targetHandle.reset();
 		targetFormID = 0;
@@ -89,6 +93,10 @@ namespace DTVR
 			}
 		}
 
+		for (auto& slot : _hands) {
+			slot.waitForOpen = false;
+		}
+		_finishes.clear();
 		_thrownTargets.clear();
 		_pendingImpacts.clear();
 		_actorGravityHoldCount.clear();
@@ -117,6 +125,25 @@ namespace DTVR
 			_checkedAutoSpell = true;
 			SpellManager::Get().EnsurePlayerHasSpell();
 		}
+
+		// Allow the death transition to rebuild the ragdoll before asking DF
+		// to detach limbs. Never retain a raw pointer or cut a living actor.
+		std::erase_if(_finishes, [&](PendingCrush& finish) {
+			finish.elapsed += std::clamp(a_delta, 0.0f, 0.05f);
+			if (finish.elapsed < 0.12f) {
+				return false;
+			}
+			auto ref = finish.target.get();
+			auto* actor = ref ? ref->As<RE::Actor>() : nullptr;
+			if (!actor || actor->IsDisabled() || actor->IsDeleted() || finish.elapsed > 1.5f) {
+				return true;
+			}
+			if (!actor->IsDead() || !actor->Get3D()) {
+				return false;
+			}
+			Crush::Dismember(actor, a_player);
+			return true;
+		});
 
 		// Ultra-fast idle path: zero cell/world lookups, zero heap allocations, zero locks when not using our spell
 		const bool leftCasting = IsHandCastingOurSpell(a_player, true);
@@ -208,6 +235,13 @@ namespace DTVR
 			ProcessPendingImpacts(a_player, _pendingImpacts);
 		}
 
+		// Damage, destruction and DF can rebuild 3D. Finish both physics drives first.
+		for (auto& slot : _hands) {
+			if (slot.active && slot.crush.due) {
+				ProcessCrush(slot, a_player, world);
+			}
+		}
+
 		// Lightweight frame-time telemetry: alerts immediately on >3ms spikes and logs 5s summaries in debug mode
 		const auto totalUs = static_cast<std::uint64_t>(
 			std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - tStart).count());
@@ -252,12 +286,27 @@ namespace DTVR
 	{
 		PreparedHand     prep{};
 		RE::MagicCaster* caster = nullptr;
-		const bool       isCasting = IsHandCastingOurSpell(a_player, a_slot.isLeft, &caster);
+		const auto& cfg = Settings::Get();
+		const bool grip = cfg.enableForceCrush && (a_slot.active || a_slot.waitForOpen) &&
+			Crush::PalmClosed(a_slot.isLeft);
+		if (a_slot.waitForOpen) {
+			a_slot.waitForOpen = grip;
+			if (grip) {
+				return prep;
+			}
+		}
+		const bool nativeCast = IsHandCastingOurSpell(a_player, a_slot.isLeft, &caster);
+		// ISPVR releases concentration on grip. Only continue an existing grab,
+		// and only while this exact spell is still drawn in the same hand.
+		const bool bridge = !nativeCast && grip && a_slot.active && Crush::UsesGripCasting() &&
+			!a_player->IsDead() && a_player->AsActorState()->IsWeaponDrawn() &&
+			a_player->GetEquippedObject(a_slot.isLeft != PhysicsUtils::IsLeftHandedVRMode()) == SpellManager::Get().GetSpell();
+		const bool isCasting = nativeCast || bridge;
 		prep.isCasting = isCasting;
 
 		// Drain any fractional Magicka cost remainder (respecting God Mode / tgm)
 		if (isCasting && !RE::PlayerCharacter::IsGodMode()) {
-			const float extraCost = SpellManager::Get().GetExtraFractionalCostPerSecond();
+			const float extraCost = bridge ? cfg.magickaCostPerSecond : SpellManager::Get().GetExtraFractionalCostPerSecond();
 			if (extraCost > 0.0001f) {
 				auto* avOwner = a_player->AsActorValueOwner();
 				if (avOwner) {
@@ -265,7 +314,7 @@ namespace DTVR
 					const float drain = extraCost * a_dt;
 					if (currentMagicka <= drain) {
 						avOwner->ModActorValue(RE::ACTOR_VALUE_MODIFIER::kDamage, RE::ActorValue::kMagicka, -currentMagicka);
-						if (caster) {
+						if (caster && nativeCast) {
 							caster->InterruptCast(false);
 						}
 						if (a_slot.active) {
@@ -319,8 +368,7 @@ namespace DTVR
 
 		auto*       ref = refPtr.get();
 		auto*       actor = a_slot.isActor ? ref->As<RE::Actor>() : nullptr;
-		const auto& cfg = Settings::Get();
-
+		a_slot.crush.Advance(grip, a_dt);
 		a_slot.holdElapsed += a_dt;
 
 		// Keep living actors in ragdoll while held (must run OUTSIDE worldLock)
@@ -486,9 +534,24 @@ namespace DTVR
 
 		body->SetLinearVelocity(PhysicsUtils::ToHavok(cmdVel));
 
+		// Bias unheld limbs toward the ragdoll centroid, without moving joints
+		// directly or assuming a particular skeleton or character size.
+		const bool fold = actor && a_slot.crush.closed && cfg.crushFoldSpeed > 0.0f;
+		RE::NiPoint3 center{};
+		if (fold) {
+			float count = 0.0f;
+			for (const auto& part : a_slot.cachedActorBodies) {
+				if (PhysicsUtils::IsBodyValidInWorld(part.get(), a_world)) {
+					center = center + PhysicsUtils::LocalHavokToWorldSkyrim(part.get(), {});
+					count += 1.0f;
+				}
+			}
+			center = count ? center * (1.0f / count) : curGrabWorld;
+		}
+
 		// Mass-aware whole-body follow assist: prevents light/small bones (hands, feet, legs)
 		// from stretching or struggling to drag the rest of the ragdoll through Havok joints
-		if (actor && cfg.heldBodyAssistFactor > 0.001f && !a_slot.cachedActorBodies.empty()) {
+		if (actor && (fold || cfg.heldBodyAssistFactor > 0.001f) && !a_slot.cachedActorBodies.empty()) {
 			const float grabbedMass = std::max(0.5f, body->motion.GetMass());
 			const float totalMass = std::max(grabbedMass, a_slot.cachedTotalMass);
 			const float massRatio = std::clamp(grabbedMass / totalMass, 0.02f, 1.0f);
@@ -502,8 +565,13 @@ namespace DTVR
 					continue;
 				}
 				const RE::NiPoint3 bVel = PhysicsUtils::FromHavok(b->motion.linearVelocity);
+				auto goal = cmdVel;
+				if (fold) {
+					const auto inward = center - PhysicsUtils::LocalHavokToWorldSkyrim(b, {});
+					goal = goal + PhysicsUtils::ClampLength(inward * 6.0f, cfg.crushFoldSpeed);
+				}
 				const RE::NiPoint3 newBVel = PhysicsUtils::ClampLength(
-					bVel + (cmdVel - bVel) * blend,
+					bVel + (goal - bVel) * blend,
 					cfg.maxLinearVelocityClamp);
 				b->SetLinearVelocity(PhysicsUtils::ToHavok(newBVel));
 			}
@@ -535,6 +603,57 @@ namespace DTVR
 		a_slot.wasCasting = a_prep.isCasting;
 	}
 
+	void TelekinesisController::ProcessCrush(HandSlot& slot, RE::PlayerCharacter* player, RE::bhkWorld* world)
+	{
+		auto ref = slot.targetHandle.get();
+		if (!ref || ref.get() == player || ref->IsDeleted() || ref->IsDisabled() || !ref->Get3D()) {
+			return;
+		}
+		const auto& cfg = Settings::Get();
+		auto* actor = ref->As<RE::Actor>();
+		if (actor && (actor->IsGhost() || actor->IsChild())) {
+			return;
+		}
+		if (!actor && (!cfg.crushObjects || ref->HasQuestObject())) {
+			return;
+		}
+		Crush::Feedback(ref.get(), slot.isLeft);
+		auto* values = player->AsActorValueOwner();
+		const float damage = Crush::Damage(cfg.crushDamage,
+			values->GetActorValue(RE::ActorValue::kAlteration),
+			values->GetPermanentActorValue(RE::ActorValue::kMagicka));
+		if (actor && !actor->IsDead()) {
+			actor->DoDamage(damage, player, false);
+			if (!actor->IsDead() && actor->AsActorState()->GetLifeState() != RE::ACTOR_LIFE_STATE::kDying) {
+				return;
+			}
+		}
+
+		// A cut or destruction stage can detach the body held by either hand.
+		const auto id = slot.targetFormID;
+		for (auto& hand : _hands) {
+			if (hand.active && hand.targetFormID == id) {
+				ReleaseHand(hand, player, world, false);
+				hand.waitForOpen = true;
+			}
+		}
+		if (actor) {
+			if (cfg.crushDismember) {
+				_finishes.push_back({ ref->CreateRefHandle() });
+			}
+		} else {
+			auto* base = ref->GetBaseObject();
+			auto* form = base ? base->GetDestructibleForm() : nullptr;
+			const float health = form && form->data ? static_cast<float>(form->data->health) : 0.0f;
+			ref->DamageObject(std::max(damage, health + 1.0f), false);
+			if (auto* events = RE::ScriptEventSourceHolder::GetSingleton(); events && !ref->IsDeleted()) {
+				const RE::TESHitEvent hit(ref.get(), player, SpellManager::Get().GetSpell()->GetFormID(),
+					0, RE::TESHitEvent::Flag::kNone);
+				events->SendEvent(&hit);
+			}
+		}
+	}
+
 	void TelekinesisController::TryBeginGrab(
 		HandSlot&            a_slot,
 		RE::PlayerCharacter* a_player,
@@ -545,6 +664,12 @@ namespace DTVR
 		const auto  cand = PhysicsUtils::CastGrabRay(a_world, a_player, a_pose, cfg.maxGrabDistance, cfg.aimConeRadius);
 		if (!cand.valid || !cand.ref || !cand.body) {
 			return;
+		}
+
+		for (const auto& finish : _finishes) {
+			if (finish.target.get().get() == cand.ref) {
+				return;
+			}
 		}
 
 		a_slot.Clear();

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "PhysicsUtils.h"
+#include "Crush.h"
 
 namespace DTVR
 {
@@ -24,6 +25,8 @@ namespace DTVR
 		{
 			bool                isLeft{ false };
 			bool                active{ false };
+			Crush::Charge       crush{};
+			bool                waitForOpen{ false };
 			bool                wasCasting{ false };
 			float               probeCooldown{ 0.0f };
 			RE::ObjectRefHandle targetHandle{};
@@ -73,6 +76,13 @@ namespace DTVR
 			float                          remainingTime{ 0.0f };
 		};
 
+		struct PendingCrush
+		{
+			RE::ObjectRefHandle target;
+			float elapsed{};
+		};
+		std::vector<PendingCrush> _finishes;
+
 		struct PendingImpact
 		{
 			RE::ObjectRefHandle sourceHandle{};
@@ -117,6 +127,8 @@ namespace DTVR
 			RE::PlayerCharacter* a_player,
 			RE::bhkWorld*        a_world,
 			bool                 a_applyThrow);
+
+		void ProcessCrush(HandSlot& slot, RE::PlayerCharacter* player, RE::bhkWorld* world);
 
 		void UpdateWristDistance(HandSlot& a_slot, const HandPose& a_pose, float a_dt);
 

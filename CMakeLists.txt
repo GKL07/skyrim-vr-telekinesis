@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(DualTelekinesisVR VERSION 1.8.0 LANGUAGES CXX)
+project(DualTelekinesisVR VERSION 1.9.0 LANGUAGES CXX)
 
 # Build with CommonLibSSE-NG (all runtimes enabled so NG prebuilt library works; runtime guards for VR)
 option(ENABLE_SKYRIM_SE "Build against the Skyrim SE runtime" ON)
@@ -41,6 +41,8 @@ set(SOURCES
 	src/SpellManager.h
 	src/SpellManager.cpp
 	src/Crush.h
+	src/CrushPose.cpp
+	src/CrushPose.h
 	src/GripInput.h
 	src/ForceCrush.h
 	src/ForceCrush.cpp

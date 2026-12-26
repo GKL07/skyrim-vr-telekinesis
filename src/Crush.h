@@ -53,6 +53,40 @@ namespace DTVR::Crush
 		}
 	};
 
+	// Mark both hands in the same frame. Each corpse gets one finish per hold.
+	template <class Hands, class Id>
+	bool MarkFinished(Hands& hands, Id id)
+	{
+		bool first = false;
+		for (auto& hand : hands) {
+			if (hand.active && hand.targetFormID == id && !hand.finishedCorpse) {
+				hand.finishedCorpse = true;
+				hand.InvalidateRagdoll();
+				first = true;
+			}
+		}
+		return first;
+	}
+
+	template <class Bodies, class Body, class Valid>
+	Body* FindAnchor(const Bodies& bodies, Body* occupied, Valid valid)
+	{
+		Body* anchor = nullptr;
+		float best = -1.0f;
+		for (const auto& part : bodies) {
+			auto* body = part.get();
+			if (!valid(body)) {
+				continue;
+			}
+			const float score = body == occupied ? 0.0f : body->motion.GetMass();
+			if (score > best) {
+				best = score;
+				anchor = body;
+			}
+		}
+		return anchor;
+	}
+
 	inline float BendOffset(float distance, float radius)
 	{
 		return std::clamp(distance - 0.45f * radius, -25.0f, 45.0f);

@@ -2,15 +2,18 @@
 
 A native C++ **SKSEVR** dual-handed VR telekinesis mod for **Skyrim VR (1.4.15)** built for smooth, weighty Havok physics on Quest 3 and all VR headsets — with **zero local build tools** required.
 
-## BETA v1.8 — Force Crush (OpenAI GPT-6)
+## BETA v1.9 — Force Crush (OpenAI GPT-6)
 
-Hold **Trigger** to grab a target with **Telekinesis (VR)**. Keep Trigger down and squeeze **Grip** on that hand. Release Trigger to throw. Keep it closed for a pulse every **0.5 seconds**. Open your hand to cancel the next pulse. Each hand charges separately. Wrist tilt still controls distance. A squeeze pulls free limbs inward and each pulse triggers haptics, a magic shader and a sound using Skyrim spell assets.
+Hold **Trigger** to grab a target. Keep Trigger down and squeeze **Grip** on that hand to close your fist and crush every **0.5 seconds**. Open your hand to stop crushing. **Keep Trigger held after a kill** to move the corpse, then release Trigger to throw. Each hand works independently.
 
+- The squeezing hand closes through VRIK when available. Without VRIK, the plugin poses the standard first-person finger joints. Releasing Grip or ending the grab restores normal finger control.
+- Each pulse brings back Lightning Bolt visuals. Actor hits add a heavy bone crunch. A fatal crush produces a larger lightning burst and a separate kill sound, even without Dismembering Framework. These effects use Skyrim assets and do not launch another spell.
+- When a cut removes a held limb, the grab transfers to the remaining ragdoll. Severed pieces fall normally.
 - At 15 Alteration and 100 permanent Magicka, each pulse deals **150 damage** before game modifiers. Each additional Alteration point adds 0.5% of base damage (up to 50%) and each extra 100 permanent Magicka adds 10% (up to 90%). Tune the base damage and folding speed in the INI under `[ForceCrush]`.
 - [Dismembering Framework](https://www.nexusmods.com/skyrimspecialedition/mods/126203) is optional. With API 1.0.2 and matching limb packs, a fatal pulse or squeezing a corpse requests every configured node present on the skeleton. DF decides which cuts can occur. Living targets, children and ghosts are never dismembered.
 - Objects receive damage and a spell-hit event. A bottle needs a destruction stage or a mod that responds to those events. Quest objects are skipped. The plugin never deletes items to simulate breakage.
-- **ISPVR compatibility in v1.8** uses an early SKSEVR callback. While holding a target, the plugin reads Grip before ISPVR and hides just that hand’s grip buttons from later callbacks. Trigger can sustain an existing grab through an interrupted cast. Set `bBridgeISPVR = false` to turn off masking and cast continuation. Quest defaults to grip press. Set `bCrushGripTouch = true` to also accept grip touch. Separate actions reading raw controller input can still conflict.
-- The squeeze now curls limbs forward with a stronger pull and uses Soul Trap or Paralyze visuals instead of Lightning Bolt. No secondary spell is cast. To diagnose missed squeezes, set `bDebugLogging = true`, restart Skyrim VR and check `Documents/My Games/Skyrim VR/SKSE/DualTelekinesisVR.log` for **Crush** lines showing input, cast state, pulse and folding body count.
+- **ISPVR compatibility** uses an early SKSEVR callback. While holding a target, the plugin reads Grip before ISPVR and hides just that hand’s grip buttons from later callbacks. Trigger can sustain an existing grab through an interrupted cast. Set `bBridgeISPVR = false` to turn off masking and cast continuation. Quest defaults to grip press. Set `bCrushGripTouch = true` to also accept grip touch. Separate actions reading raw controller input can still conflict.
+- To diagnose missed squeezes, set `bDebugLogging = true`, restart Skyrim VR and check `Documents/My Games/Skyrim VR/SKSE/DualTelekinesisVR.log` for **Crush** lines showing input, cast state, pulse and folding body count.
 
 ## Features
 
@@ -30,7 +33,7 @@ Hold **Trigger** to grab a target with **Telekinesis (VR)**. Keep Trigger down a
 
 You do **not** need to install Visual Studio, CMake, Creation Kit, or any build tools on your PC. Each version is archived as its own permanent download on [**Releases**](../../releases) so you can roll back anytime.
 
-1. Open the [**Releases**](../../releases) page and download the versioned `.zip` (for example, **`DualTelekinesisVR-BETA-v1.8-MO2.zip`**).
+1. Open the [**Releases**](../../releases) page and download the versioned `.zip` (for example, **`DualTelekinesisVR-BETA-v1.9-MO2.zip`**).
 2. In **Mod Organizer 2**, install the `.zip` using **Install a new mod from an archive** (or drag it into MO2's Downloads tab).
 3. Enable the new version in MO2's left pane (if updating from an older version, simply uncheck or remove the old version in MO2) and confirm **`DualTelekinesisVR.esp`** is enabled in the Plugins pane.
 4. Launch Skyrim VR via **SKSEVR**. Equip **`Telekinesis (VR)`** from your Alteration spells in one or both hands!

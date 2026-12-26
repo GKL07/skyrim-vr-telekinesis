@@ -2,6 +2,7 @@
 
 #include "Config.h"
 #include "ForceCrush.h"
+#include "CrushPose.h"
 #include "SpellManager.h"
 
 namespace DTVR
@@ -35,10 +36,29 @@ namespace DTVR
 		}
 	}
 
+	// A dying actor may replace its entire ragdoll. Keep the handle, distance,
+	// input and gravity hold count, but never drive a severed or replaced bone.
+	void TelekinesisController::HandSlot::InvalidateRagdoll()
+	{
+		boneName = RE::BSFixedString{};
+		lastKnownBody.reset();
+		cached3DRoot = nullptr;
+		cachedActorBodies.clear();
+		cachedTotalMass = 0.0f;
+		bodyRefreshTimer = 0.0f;
+		localHitOffsetHavok = RE::NiPoint3{};
+		hasPrevActualVel = false;
+		hasLastCmdVel = false;
+		velocityHistory.clear();
+	}
+
 	void TelekinesisController::HandSlot::Clear()
 	{
 		active = false;
 		Crush::CaptureGrip(isLeft, false);
+		Crush::SetFist(isLeft, false);
+		finishedCorpse = false;
+		missing3DTime = 0.0f;
 		crush = {};
 		input = {};
 		bridged = false;
@@ -49,14 +69,8 @@ namespace DTVR
 		targetHandle.reset();
 		targetFormID = 0;
 		isActor = false;
-		boneName = RE::BSFixedString{};
-		lastKnownBody.reset();
-		cached3DRoot = nullptr;
-		cachedActorBodies.clear();
-		cachedTotalMass = 0.0f;
+		InvalidateRagdoll();
 		wasActorDead = false;
-		bodyRefreshTimer = 0.0f;
-		localHitOffsetHavok = RE::NiPoint3{};
 		holdDistance = 200.0f;
 		laggedTargetPos = RE::NiPoint3{};
 		laggedTargetVel = RE::NiPoint3{};
@@ -66,10 +80,7 @@ namespace DTVR
 		ragdollGraceTimer = 0.0f;
 		reKnockCooldown = 0.0f;
 		prevActualVel = RE::NiPoint3{};
-		hasPrevActualVel = false;
 		lastCmdVel = RE::NiPoint3{};
-		hasLastCmdVel = false;
-		velocityHistory.clear();
 	}
 
 	TelekinesisController& TelekinesisController::Get()
@@ -117,6 +128,10 @@ namespace DTVR
 
 		// Pause cleanly while menus are open or game is paused
 		if (auto* ui = RE::UI::GetSingleton(); ui && ui->GameIsPaused()) {
+			for (const auto& hand : _hands) {
+				Crush::SetFist(hand.isLeft, false);
+				Crush::CaptureGrip(hand.isLeft, false);
+			}
 			return;
 		}
 
@@ -140,7 +155,22 @@ namespace DTVR
 			if (!actor->IsDead() || !actor->Get3D()) {
 				return false;
 			}
-			Crush::Dismember(actor, a_player);
+			// Restore normal gravity on parts about to detach. The next physics
+			// drive resumes suspension on the surviving bodies in this same frame.
+			bool held = false;
+			for (auto& hand : _hands) {
+				if (hand.active && hand.targetFormID == actor->GetFormID()) {
+					hand.InvalidateRagdoll();
+					held = true;
+				}
+			}
+			Crush::DeathBurst(actor);
+			if (Settings::Get().crushDismember) {
+				if (auto* cell = actor->GetParentCell(); held && cell) {
+					RestoreActorGravity(actor, cell->GetbhkWorld());
+				}
+				Crush::Dismember(actor, a_player);
+			}
 			return true;
 		});
 
@@ -390,6 +420,19 @@ namespace DTVR
 
 		// Validate held reference
 		auto refPtr = a_slot.targetHandle.get();
+		// The actor's 3D may disappear for a few frames during death or a cut.
+		// Continue to honor trigger release and unequip above while waiting.
+		if (refPtr && a_slot.isActor && !refPtr->IsDeleted() && !refPtr->IsDisabled() && !refPtr->Get3D()) {
+			a_slot.missing3DTime += a_dt;
+			if (a_slot.missing3DTime < 1.5f) {
+				a_slot.InvalidateRagdoll();
+				a_slot.crush.due = false;
+				Crush::CaptureGrip(a_slot.isLeft, true);
+				Crush::SetFist(a_slot.isLeft, grip);
+				return prep;
+			}
+		}
+		a_slot.missing3DTime = 0.0f;
 		if (!refPtr || refPtr->IsDeleted() || refPtr->IsDisabled() || !refPtr->Get3D()) {
 			ReleaseHand(a_slot, a_player, a_world, false);
 			a_slot.wasCasting = isCasting;
@@ -403,6 +446,7 @@ namespace DTVR
 			a_slot.foldForward = PhysicsUtils::Normalize(ref->Get3D()->world.rotate.GetVectorY(), pose.forward);
 			PhysicsUtils::TriggerHaptic(a_slot.isLeft, 0.18f);
 		}
+		Crush::SetFist(a_slot.isLeft, grip);
 		a_slot.crush.Advance(grip, a_dt);
 		a_slot.holdElapsed += a_dt;
 
@@ -444,6 +488,11 @@ namespace DTVR
 		auto*      curRoot = ref->Get3D();
 		auto*      hkWorld = a_world ? a_world->GetWorld1() : nullptr;
 		const bool actorDeadNow = actor ? actor->IsDead() : false;
+		if (actorDeadNow && !a_slot.wasActorDead) {
+			a_slot.InvalidateRagdoll();
+		} else if (!actorDeadNow && a_slot.wasActorDead) {
+			a_slot.finishedCorpse = false;
+		}
 		const bool bodyDetached = !a_slot.lastKnownBody || (hkWorld && a_slot.lastKnownBody->world != hkWorld);
 		const bool needsBodyRefresh =
 			(curRoot != a_slot.cached3DRoot) ||
@@ -454,13 +503,33 @@ namespace DTVR
 			a_slot.cached3DRoot = curRoot;
 			a_slot.wasActorDead = actorDeadNow;
 			a_slot.bodyRefreshTimer = 0.25f;
-			a_slot.lastKnownBody = RE::hkRefPtr<RE::hkpRigidBody>(
-				PhysicsUtils::ResolveTargetBody(ref, a_slot.boneName, a_slot.lastKnownBody.get()));
 			a_slot.cachedActorBodies.clear();
 			a_slot.cachedTotalMass = 0.0f;
 			if (actor && curRoot) {
 				a_slot.cachedActorBodies.reserve(32);
 				PhysicsUtils::CollectRigidBodiesRef(curRoot, a_slot.cachedActorBodies);
+			}
+			if (actorDeadNow && a_slot.boneName.empty()) {
+				// Prefer the torso over an arbitrary finger after dismemberment.
+				// A second hand uses a different body when one is available.
+				const auto& other = _hands[a_slot.isLeft ? 1 : 0];
+				auto* occupied = other.active && other.targetFormID == a_slot.targetFormID ?
+					other.lastKnownBody.get() : nullptr;
+				RE::hkpRigidBody* anchor = nullptr;
+				{
+					RE::BSReadLockGuard lock(a_world->worldLock);
+					anchor = Crush::FindAnchor(a_slot.cachedActorBodies, occupied, [&](auto* part) {
+						return PhysicsUtils::IsBodyValidInWorld(part, a_world);
+					});
+					if (anchor && anchor != a_slot.lastKnownBody.get()) {
+						// Preserve the floating grab point so a limb-to-torso
+						// transfer doesn't snap the torso to the old limb position.
+						a_slot.localHitOffsetHavok = PhysicsUtils::WorldSkyrimToLocalHavok(anchor, a_slot.laggedTargetPos);
+					}
+				}
+				a_slot.lastKnownBody.reset(anchor);
+			} else {
+				a_slot.lastKnownBody.reset(PhysicsUtils::ResolveTargetBody(ref, a_slot.boneName, a_slot.lastKnownBody.get()));
 			}
 		}
 
@@ -659,7 +728,7 @@ namespace DTVR
 		}
 		const auto& cfg = Settings::Get();
 		auto* actor = ref->As<RE::Actor>();
-		if (actor && (actor->IsGhost() || actor->IsChild())) {
+		if (actor && (slot.finishedCorpse || actor->IsGhost() || actor->IsChild())) {
 			return;
 		}
 		if (!actor && (!cfg.crushObjects || ref->HasQuestObject())) {
@@ -681,8 +750,17 @@ namespace DTVR
 			}
 		}
 
-		// A cut or destruction stage can detach the body held by either hand.
 		const auto id = slot.targetFormID;
+		if (actor) {
+			// Finish once for the entire hold, including simultaneous squeezes.
+			// Never release an actor solely because a pulse killed it.
+			if (Crush::MarkFinished(_hands, id)) {
+				_finishes.push_back({ ref->CreateRefHandle() });
+			}
+			return;
+		}
+
+		// An object's destruction stage can remove its reference entirely.
 		for (auto& hand : _hands) {
 			if (hand.active && hand.targetFormID == id) {
 				ReleaseHand(hand, player, world, false);
@@ -690,20 +768,14 @@ namespace DTVR
 				Crush::CaptureGrip(hand.isLeft, true);
 			}
 		}
-		if (actor) {
-			if (cfg.crushDismember) {
-				_finishes.push_back({ ref->CreateRefHandle() });
-			}
-		} else {
-			auto* base = ref->GetBaseObject();
-			auto* form = base ? base->GetDestructibleForm() : nullptr;
-			const float health = form && form->data ? static_cast<float>(form->data->health) : 0.0f;
-			ref->DamageObject(std::max(damage, health + 1.0f), false);
-			if (auto* events = RE::ScriptEventSourceHolder::GetSingleton(); events && !ref->IsDeleted()) {
-				const RE::TESHitEvent hit(ref.get(), player, SpellManager::Get().GetSpell()->GetFormID(),
-					0, RE::TESHitEvent::Flag::kNone);
-				events->SendEvent(&hit);
-			}
+		auto* base = ref->GetBaseObject();
+		auto* form = base ? base->GetDestructibleForm() : nullptr;
+		const float health = form && form->data ? static_cast<float>(form->data->health) : 0.0f;
+		ref->DamageObject(std::max(damage, health + 1.0f), false);
+		if (auto* events = RE::ScriptEventSourceHolder::GetSingleton(); events && !ref->IsDeleted()) {
+			const RE::TESHitEvent hit(ref.get(), player, SpellManager::Get().GetSpell()->GetFormID(),
+				0, RE::TESHitEvent::Flag::kNone);
+			events->SendEvent(&hit);
 		}
 	}
 
@@ -733,6 +805,8 @@ namespace DTVR
 		}
 		a_slot.targetHandle = cand.ref->CreateRefHandle();
 		a_slot.targetFormID = cand.ref->GetFormID();
+		const auto& other = _hands[a_slot.isLeft ? 1 : 0];
+		a_slot.finishedCorpse = other.active && other.targetFormID == a_slot.targetFormID && other.finishedCorpse;
 		a_slot.isActor = cand.isActor;
 		a_slot.boneName = cand.boneName;
 		a_slot.lastKnownBody = RE::hkRefPtr<RE::hkpRigidBody>(cand.body);

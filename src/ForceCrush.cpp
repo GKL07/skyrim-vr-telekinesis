@@ -1,6 +1,7 @@
 #include "ForceCrush.h"
 #include "Config.h"
 #include "GripInput.h"
+#include "CrushPose.h"
 #include "PhysicsUtils.h"
 
 #include <nlohmann/json.hpp>
@@ -24,7 +25,11 @@ namespace DTVR::Crush
 		std::unordered_set<std::string> nodes;
 		bool gripCasting{};
 		RE::TESEffectShader* shader{};
-		RE::BGSSoundDescriptorForm* sound{};
+		RE::TESEffectShader* deathShader{};
+		RE::BGSArtObject* deathArt{};
+		RE::BGSSoundDescriptorForm* shock{};
+		RE::BGSSoundDescriptorForm* crunch{};
+		RE::BGSSoundDescriptorForm* killImpact{};
 
 		// DF has no enumeration API. Index the node keys across installed packs
 		// once, then let DF check race, skin, sex and remaining limb conditions.
@@ -109,30 +114,34 @@ namespace DTVR::Crush
 
 		void LoadEffects()
 		{
-			// Borrow just the shader and one-shot sound, never cast these spells.
-			for (auto id : { 0x4DBA4u, 0x5AD5Fu }) {  // Soul Trap, Paralyze
-				auto* spell = RE::TESForm::LookupByID<RE::SpellItem>(id);
-				if (!spell) {
-					continue;
-				}
-				for (auto* effect : spell->effects) {
-					auto* base = effect ? effect->baseEffect : nullptr;
-					if (!base) {
-						continue;
-					}
-					if (!shader) {
-						shader = base->data.effectShader;
-					}
-					for (const auto& pair : base->effectSounds) {
-						if (pair.sound && (pair.id == RE::MagicSystem::SoundID::kHit ||
-							(!sound && pair.id == RE::MagicSystem::SoundID::kRelease))) {
-							sound = pair.sound;
-						}
-					}
-					if (shader && sound) {
-						return;
+			// Skyrim.esm. Reuse Lightning Bolt's actual shader, including any
+			// visual replacer in the user's load order, without launching a spell.
+			if (auto* bolt = RE::TESForm::LookupByID<RE::SpellItem>(0x2DD29)) {
+				for (auto* effect : bolt->effects) {
+					if (effect && effect->baseEffect && effect->baseEffect->data.effectShader) {
+						shader = effect->baseEffect->data.effectShader;
+						break;
 					}
 				}
+			}
+			if (!shader) {
+				shader = RE::TESForm::LookupByID<RE::TESEffectShader>(0x57C67);  // ShockFXShader
+			}
+			deathShader = RE::TESForm::LookupByID<RE::TESEffectShader>(0xD22FC);  // ShockBigFXShader
+			deathArt = RE::TESForm::LookupByID<RE::BGSArtObject>(0x592D6);  // LightningStormCastBodyFX
+			shock = RE::TESForm::LookupByID<RE::BGSSoundDescriptorForm>(0x3F20D);  // MAGShockImpactSD
+			crunch = RE::TESForm::LookupByID<RE::BGSSoundDescriptorForm>(0xF7B61);  // PHYBodyBonesH
+			killImpact = RE::TESForm::LookupByID<RE::BGSSoundDescriptorForm>(0xDAB82);  // NPCKillGore
+		}
+
+		void PlayAt(RE::TESObjectREFR* target, RE::BGSSoundDescriptorForm* descriptor, float volume)
+		{
+			auto* audio = RE::BSAudioManager::GetSingleton();
+			RE::BSSoundHandle handle;
+			if (descriptor && audio && audio->GetSoundHandle(handle, descriptor)) {
+				handle.SetPosition(target->Get3D() ? target->Get3D()->world.translate : target->GetPosition());
+				handle.SetVolume(volume);
+				handle.Play();
 			}
 		}
 	}
@@ -146,6 +155,7 @@ namespace DTVR::Crush
 		initialized = true;
 		gripCasting = REX::W32::GetModuleHandleA("ISPVR.dll") != nullptr ||
 			REX::W32::GetModuleHandleA("ImmersiveSpellcastingVR.dll") != nullptr;
+		InitializePose();
 		LoadEffects();
 		if (Settings::Get().crushDismember) {
 			// DF_API_TYPE_KEY = byteswap(uint32_t('DF')).
@@ -156,8 +166,8 @@ namespace DTVR::Crush
 				framework = nullptr;
 			}
 		}
-		SKSE::log::info("Force Crush: ISPVR={}, shader={}, sound={}, DF API={}, DF node keys={}",
-			gripCasting, shader != nullptr, sound != nullptr, framework != nullptr, nodes.size());
+		SKSE::log::info("Force Crush: ISPVR={}, shader={}, crunch={}, deathArt={}, DF API={}, DF node keys={}",
+			gripCasting, shader != nullptr, crunch != nullptr, deathArt != nullptr, framework != nullptr, nodes.size());
 	}
 
 	bool UsesGripCasting()
@@ -212,13 +222,21 @@ namespace DTVR::Crush
 		if (shader) {
 			target->ApplyEffectShader(shader, 0.36f);
 		}
-		if (auto* audio = RE::BSAudioManager::GetSingleton(); audio && sound) {
-			RE::BSSoundHandle handle;
-			if (audio->GetSoundHandle(handle, sound)) {
-				handle.SetPosition(target->GetPosition());
-				handle.Play();
-			}
+		PlayAt(target, shock, 0.55f);
+		if (target->As<RE::Actor>()) {
+			PlayAt(target, crunch, 1.0f);
 		}
+	}
+
+	void DeathBurst(RE::Actor* actor)
+	{
+		if (auto* fx = deathShader ? deathShader : shader) {
+			actor->ApplyEffectShader(fx, 1.15f);
+		}
+		if (deathArt) {
+			actor->ApplyArtObject(deathArt, 0.85f);
+		}
+		PlayAt(actor, killImpact, 1.0f);
 	}
 
 	void Dismember(RE::Actor* actor, RE::PlayerCharacter* player)

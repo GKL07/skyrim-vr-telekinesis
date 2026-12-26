@@ -10,5 +10,6 @@ namespace DTVR::Crush
 	Buttons GetButtons(bool physicalLeft);
 	bool UsesGripCasting();
 	void Feedback(RE::TESObjectREFR* target, bool left);
+	void DeathBurst(RE::Actor* actor);
 	void Dismember(RE::Actor* actor, RE::PlayerCharacter* player);
 }

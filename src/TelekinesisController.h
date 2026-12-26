@@ -27,6 +27,8 @@ namespace DTVR
 			bool                active{ false };
 			Crush::Charge       crush{};
 			Crush::HoldInput    input{};
+			bool                finishedCorpse{ false };
+			float               missing3DTime{};
 			bool                bridged{ false };
 			bool                waitForTrigger{ false };
 			RE::NiPoint3        foldForward{};
@@ -65,6 +67,7 @@ namespace DTVR
 
 			std::deque<VelocitySample> velocityHistory;
 
+			void InvalidateRagdoll();
 			void Clear();
 		};
 

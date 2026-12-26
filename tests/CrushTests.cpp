@@ -1,5 +1,7 @@
 #include "../src/Crush.h"
+#include <array>
 #include <cassert>
+#include <memory>
 #include <cmath>
 
 int main()
@@ -41,6 +43,42 @@ int main()
 	right.Update({}, 0.05f);
 	right.Update({}, 0.05f);
 	assert(!right.Continue(true));
+	struct Hold
+	{
+		bool active;
+		int targetFormID;
+		bool finishedCorpse{};
+		int refreshes{};
+		void InvalidateRagdoll() { ++refreshes; }
+	};
+	std::array hands{ Hold{ true, 42 }, Hold{ true, 42 } };
+	assert(MarkFinished(hands, 42));
+	assert(!MarkFinished(hands, 42));
+	for (const auto& hand : hands) {
+		assert(hand.active && hand.targetFormID == 42 && hand.finishedCorpse && hand.refreshes == 1);
+	}
+	hands[0] = Hold{ true, 100 };
+	assert(MarkFinished(hands, 100) && hands[1].refreshes == 1);
+
+	struct Body
+	{
+		struct Motion {
+			float mass;
+			float GetMass() const { return mass; }
+		} motion;
+		bool attached;
+	};
+	std::array parts{ std::make_unique<Body>(Body{ { 50 }, false }),
+		std::make_unique<Body>(Body{ { 2 }, true }), std::make_unique<Body>(Body{ { 25 }, true }) };
+	auto attached = [](Body* b) { return b->attached; };
+	Body* freeHand = nullptr;
+	assert(FindAnchor(parts, freeHand, attached) == parts[2].get());
+	assert(FindAnchor(parts, parts[2].get(), attached) == parts[1].get());
+	parts[1]->attached = false;
+	assert(FindAnchor(parts, parts[2].get(), attached) == parts[2].get());
+	parts[2]->attached = false;
+	assert(!FindAnchor(parts, freeHand, attached));
+
 	assert(BendOffset(0, 80) < 0 && BendOffset(80, 80) > 0);
 	assert(BendOffset(0, 1000) == -25 && BendOffset(1000, 1000) == 45);
 	assert(Damage(150, 15, 100) == 150);
